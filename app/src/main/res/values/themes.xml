@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 启动主题：深色背景，避免白闪 -->
+    <style name="Theme.FlowState" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#121414</item>
+        <item name="android:navigationBarColor">#121414</item>
+        <item name="android:windowBackground">#121414</item>
+        <item name="android:colorPrimary">#c3f400</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
