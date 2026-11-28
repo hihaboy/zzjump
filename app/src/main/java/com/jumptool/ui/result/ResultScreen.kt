@@ -19,17 +19,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jumptool.ui.components.BrutalistButton
 import com.jumptool.ui.components.StatCard
-import com.jumptool.ui.theme.Background
-import com.jumptool.ui.theme.ElectricLime
+import com.jumptool.ui.i18n.LocalAppStrings
 import com.jumptool.ui.theme.FontAnybody
 import com.jumptool.ui.theme.FontSpaceGrotesk
-import com.jumptool.ui.theme.OnSurface
-import com.jumptool.ui.theme.OnSurfaceVariant
+import com.jumptool.ui.theme.LocalFlowColors
 import com.jumptool.ui.theme.Spacing
 import com.jumptool.ui.workout.formatDuration
 
 /**
- * 结果页 SESSION COMPLETE —— 对应设计稿 _1
+ * 结果页 SESSION COMPLETE（自适应浅/深色）
  */
 @Composable
 fun ResultScreen(
@@ -41,10 +39,12 @@ fun ResultScreen(
     onDone: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val s = LocalAppStrings.current
+    val c = LocalFlowColors.current
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Background)
+            .background(c.background)
             .statusBarsPadding()
             .padding(horizontal = Spacing.container),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -52,8 +52,8 @@ fun ResultScreen(
         Spacer(modifier = Modifier.height(48.dp))
 
         Text(
-            text = "训练完成",
-            color = ElectricLime,
+            text = s.sessionComplete,
+            color = c.accentText,
             fontFamily = FontSpaceGrotesk,
             fontWeight = FontWeight.Bold,
             fontSize = 13.sp,
@@ -63,7 +63,7 @@ fun ResultScreen(
 
         Text(
             text = jumpCount.toString(),
-            color = OnSurface,
+            color = c.onSurface,
             fontFamily = FontAnybody,
             fontWeight = FontWeight.ExtraBold,
             fontSize = 96.sp,
@@ -71,8 +71,8 @@ fun ResultScreen(
             lineHeight = 96.sp,
         )
         Text(
-            text = "次",
-            color = OnSurfaceVariant,
+            text = s.jumpsUnit,
+            color = c.onSurfaceVariant,
             fontFamily = FontSpaceGrotesk,
             fontWeight = FontWeight.Bold,
             fontSize = 14.sp,
@@ -86,38 +86,38 @@ fun ResultScreen(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             StatCard(
-                label = "时长",
+                label = s.duration,
                 value = formatDuration(durationMs),
                 modifier = Modifier.weight(1f),
             )
             StatCard(
-                label = "卡路里",
+                label = s.calories,
                 value = calories.toString(),
-                unit = "千卡",
+                unit = s.kcalUnit,
                 modifier = Modifier.weight(1f),
             )
         }
         Spacer(modifier = Modifier.height(12.dp))
         StatCard(
-            label = "平均速度",
+            label = s.avgSpeed,
             value = avgSpeed.toString(),
-            unit = "次/分",
+            unit = s.perMinUnit,
             modifier = Modifier.fillMaxWidth(),
         )
 
         Spacer(modifier = Modifier.weight(1f))
 
         BrutalistButton(
-            text = "保存训练",
+            text = s.saveWorkout,
             onClick = onSave,
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(modifier = Modifier.height(12.dp))
         BrutalistButton(
-            text = "完成",
+            text = s.done,
             onClick = onDone,
-            backgroundColor = OnSurfaceVariant,
-            contentColor = Background,
+            backgroundColor = c.surfaceContainerHigh,
+            contentColor = c.onSurface,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 32.dp),

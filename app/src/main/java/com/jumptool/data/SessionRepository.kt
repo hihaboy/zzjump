@@ -32,9 +32,9 @@ class SessionRepository(private val dao: SessionDao) {
     }
 
     /**
-     * 近 7 日每日跳数（周一短标签）
+     * 近 7 日每日跳数（支持中/英文短星期标签）
      */
-    suspend fun last7DaysJumps(): List<Pair<String, Int>> {
+    suspend fun last7DaysJumps(english: Boolean = false): List<Pair<String, Int>> {
         val cal = Calendar.getInstance()
         cal.set(Calendar.HOUR_OF_DAY, 0)
         cal.set(Calendar.MINUTE, 0)
@@ -45,7 +45,11 @@ class SessionRepository(private val dao: SessionDao) {
         val since = cal.timeInMillis
         val sessions = dao.getSince(since)
 
-        val dayLabels = arrayOf("日", "一", "二", "三", "四", "五", "六")
+        val dayLabels = if (english) {
+            arrayOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+        } else {
+            arrayOf("日", "一", "二", "三", "四", "五", "六")
+        }
         val result = mutableListOf<Pair<String, Int>>()
         val dayCal = Calendar.getInstance()
         dayCal.timeInMillis = since

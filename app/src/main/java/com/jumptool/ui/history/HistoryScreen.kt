@@ -26,23 +26,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jumptool.data.SessionEntity
 import com.jumptool.ui.components.StatCard
-import com.jumptool.ui.theme.Background
-import com.jumptool.ui.theme.ElectricLime
+import com.jumptool.ui.i18n.LocalAppStrings
 import com.jumptool.ui.theme.FontAnybody
 import com.jumptool.ui.theme.FontHanken
 import com.jumptool.ui.theme.FontSpaceGrotesk
-import com.jumptool.ui.theme.OnSurface
-import com.jumptool.ui.theme.OnSurfaceVariant
+import com.jumptool.ui.theme.LocalFlowColors
 import com.jumptool.ui.theme.Spacing
-import com.jumptool.ui.theme.SurfaceContainer
-import com.jumptool.ui.theme.SurfaceContainerHigh
 import com.jumptool.ui.workout.formatDuration
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * History 进度页 —— 对应设计稿 _2
+ * History 进度页（自适应浅/深色）
  */
 @Composable
 fun HistoryScreen(
@@ -52,17 +48,19 @@ fun HistoryScreen(
     last7Days: List<Pair<String, Int>>, // 标签 + 跳数
     modifier: Modifier = Modifier,
 ) {
+    val s = LocalAppStrings.current
+    val c = LocalFlowColors.current
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Background)
+            .background(c.background)
             .statusBarsPadding()
             .padding(horizontal = Spacing.container),
     ) {
         Spacer(modifier = Modifier.height(24.dp))
         Text(
-            text = "历史",
-            color = ElectricLime,
+            text = s.historyTag,
+            color = c.accentText,
             fontFamily = FontSpaceGrotesk,
             fontWeight = FontWeight.Bold,
             fontSize = 13.sp,
@@ -70,8 +68,8 @@ fun HistoryScreen(
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "训练进度",
-            color = OnSurface,
+            text = s.historyTitle,
+            color = c.onSurface,
             fontFamily = FontAnybody,
             fontWeight = FontWeight.Bold,
             fontSize = 32.sp,
@@ -84,12 +82,12 @@ fun HistoryScreen(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             StatCard(
-                label = "总跳数",
+                label = s.totalJumps,
                 value = totalJumps.toString(),
                 modifier = Modifier.weight(1f),
             )
             StatCard(
-                label = "总时长",
+                label = s.totalTime,
                 value = formatDuration(totalDurationMs),
                 modifier = Modifier.weight(1f),
             )
@@ -98,8 +96,8 @@ fun HistoryScreen(
         Spacer(modifier = Modifier.height(24.dp))
 
         Text(
-            text = "近 7 天",
-            color = OnSurfaceVariant,
+            text = s.last7Days,
+            color = c.onSurfaceVariant,
             fontFamily = FontSpaceGrotesk,
             fontWeight = FontWeight.Bold,
             fontSize = 11.sp,
@@ -112,15 +110,15 @@ fun HistoryScreen(
                 .fillMaxWidth()
                 .height(120.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(SurfaceContainer)
+                .background(c.surfaceContainer)
                 .padding(12.dp),
         )
 
         Spacer(modifier = Modifier.height(24.dp))
 
         Text(
-            text = "最近训练",
-            color = OnSurfaceVariant,
+            text = s.recentWorkouts,
+            color = c.onSurfaceVariant,
             fontFamily = FontSpaceGrotesk,
             fontWeight = FontWeight.Bold,
             fontSize = 11.sp,
@@ -133,13 +131,13 @@ fun HistoryScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .background(SurfaceContainer)
+                    .background(c.surfaceContainer)
                     .padding(24.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    "暂无记录，开始你的第一次跳绳吧",
-                    color = OnSurfaceVariant,
+                    s.emptyHistory,
+                    color = c.onSurfaceVariant,
                     fontFamily = FontHanken,
                     fontSize = 14.sp,
                 )
@@ -160,12 +158,14 @@ fun HistoryScreen(
 
 @Composable
 private fun SessionRow(session: SessionEntity) {
+    val s = LocalAppStrings.current
+    val c = LocalFlowColors.current
     val dateFmt = SimpleDateFormat("MM/dd HH:mm", Locale.getDefault())
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .background(SurfaceContainer)
+            .background(c.surfaceContainer)
             .padding(16.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
@@ -173,14 +173,14 @@ private fun SessionRow(session: SessionEntity) {
         Column {
             Text(
                 dateFmt.format(Date(session.startedAt)),
-                color = OnSurfaceVariant,
+                color = c.onSurfaceVariant,
                 fontFamily = FontSpaceGrotesk,
                 fontSize = 12.sp,
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                "${session.jumpCount} 次",
-                color = OnSurface,
+                s.formatJumpsRow(session.jumpCount),
+                color = c.onSurface,
                 fontFamily = FontAnybody,
                 fontWeight = FontWeight.Bold,
                 fontSize = 20.sp,
@@ -189,14 +189,14 @@ private fun SessionRow(session: SessionEntity) {
         Column(horizontalAlignment = Alignment.End) {
             Text(
                 formatDuration(session.durationMs),
-                color = ElectricLime,
+                color = c.accentText,
                 fontFamily = FontSpaceGrotesk,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 14.sp,
             )
             Text(
-                "${session.calories} 千卡",
-                color = OnSurfaceVariant,
+                s.formatCaloriesRow(session.calories),
+                color = c.onSurfaceVariant,
                 fontFamily = FontHanken,
                 fontSize = 12.sp,
             )
@@ -209,6 +209,7 @@ private fun WeekBarChart(
     data: List<Pair<String, Int>>,
     modifier: Modifier = Modifier,
 ) {
+    val c = LocalFlowColors.current
     val max = (data.maxOfOrNull { it.second } ?: 1).coerceAtLeast(1)
     Row(
         modifier = modifier,
@@ -232,13 +233,13 @@ private fun WeekBarChart(
                             .fillMaxWidth()
                             .fillMaxHeight(frac.coerceIn(0.05f, 1f))
                             .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
-                            .background(if (value > 0) ElectricLime else SurfaceContainerHigh),
+                            .background(if (value > 0) c.accentFill else c.surfaceContainerHigh),
                     )
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     label,
-                    color = OnSurfaceVariant,
+                    color = c.onSurfaceVariant,
                     fontFamily = FontSpaceGrotesk,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,

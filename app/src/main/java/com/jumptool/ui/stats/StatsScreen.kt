@@ -14,17 +14,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jumptool.ui.components.StatCard
-import com.jumptool.ui.theme.Background
-import com.jumptool.ui.theme.ElectricLime
+import com.jumptool.ui.i18n.LocalAppStrings
 import com.jumptool.ui.theme.FontAnybody
 import com.jumptool.ui.theme.FontHanken
 import com.jumptool.ui.theme.FontSpaceGrotesk
-import com.jumptool.ui.theme.OnSurface
-import com.jumptool.ui.theme.OnSurfaceVariant
+import com.jumptool.ui.theme.LocalFlowColors
 import com.jumptool.ui.theme.Spacing
 
 /**
- * Stats 简版：总跳数 / 平均速度 / 最长一次
+ * Stats 简版：总跳数 / 训练次数 / 单次最高 / 平均每次（自适应浅/深色）
  */
 @Composable
 fun StatsScreen(
@@ -34,17 +32,19 @@ fun StatsScreen(
     avgJumpsPerSession: Int,
     modifier: Modifier = Modifier,
 ) {
+    val s = LocalAppStrings.current
+    val c = LocalFlowColors.current
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Background)
+            .background(c.background)
             .statusBarsPadding()
             .padding(horizontal = Spacing.container),
     ) {
         Spacer(modifier = Modifier.height(24.dp))
         Text(
-            "统计",
-            color = ElectricLime,
+            s.statsTag,
+            color = c.accentText,
             fontFamily = FontSpaceGrotesk,
             fontWeight = FontWeight.Bold,
             fontSize = 13.sp,
@@ -52,27 +52,27 @@ fun StatsScreen(
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            "数据概览",
-            color = OnSurface,
+            s.statsTitle,
+            color = c.onSurface,
             fontFamily = FontAnybody,
             fontWeight = FontWeight.Bold,
             fontSize = 32.sp,
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            "训练数据总览",
-            color = OnSurfaceVariant,
+            s.statsSubtitle,
+            color = c.onSurfaceVariant,
             fontFamily = FontHanken,
             fontSize = 14.sp,
         )
 
         Spacer(modifier = Modifier.height(28.dp))
-        StatCard(label = "总跳数", value = totalJumps.toString())
+        StatCard(label = s.totalJumps, value = totalJumps.toString())
         Spacer(modifier = Modifier.height(12.dp))
-        StatCard(label = "训练次数", value = sessionCount.toString())
+        StatCard(label = s.sessionCount, value = sessionCount.toString())
         Spacer(modifier = Modifier.height(12.dp))
-        StatCard(label = "单次最高", value = bestSessionJumps.toString(), unit = "次")
+        StatCard(label = s.bestSession, value = bestSessionJumps.toString(), unit = s.jumpsUnit)
         Spacer(modifier = Modifier.height(12.dp))
-        StatCard(label = "平均每次", value = avgJumpsPerSession.toString(), unit = "次")
+        StatCard(label = s.avgPerSession, value = avgJumpsPerSession.toString(), unit = s.jumpsUnit)
     }
 }

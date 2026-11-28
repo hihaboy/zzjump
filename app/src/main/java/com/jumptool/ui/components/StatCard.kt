@@ -20,15 +20,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.jumptool.ui.theme.ElectricLime
 import com.jumptool.ui.theme.FontAnybody
 import com.jumptool.ui.theme.FontSpaceGrotesk
-import com.jumptool.ui.theme.OnSurface
-import com.jumptool.ui.theme.OnSurfaceVariant
-import com.jumptool.ui.theme.SurfaceContainer
+import com.jumptool.ui.theme.LocalFlowColors
 
 /**
- * 炭灰卡片，8px 圆角，左侧 4px 柠檬绿高亮边
+ * 统计卡片，8px 圆角，左侧 4px 强调高亮边（自适应浅/深色）
  */
 @Composable
 fun StatCard(
@@ -37,17 +34,18 @@ fun StatCard(
     unit: String = "",
     modifier: Modifier = Modifier,
 ) {
+    val c = LocalFlowColors.current
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(SurfaceContainer)
+            .background(c.surfaceContainer)
             .height(96.dp),
     ) {
         Box(
             modifier = Modifier
                 .width(4.dp)
                 .fillMaxHeight()
-                .background(ElectricLime),
+                .background(c.accentFill),
         )
         Column(
             modifier = Modifier
@@ -56,7 +54,7 @@ fun StatCard(
         ) {
             Text(
                 text = label.uppercase(),
-                color = OnSurfaceVariant,
+                color = c.onSurfaceVariant,
                 fontFamily = FontSpaceGrotesk,
                 fontWeight = FontWeight.Bold,
                 fontSize = 11.sp,
@@ -66,7 +64,7 @@ fun StatCard(
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
                     text = value,
-                    color = OnSurface,
+                    color = c.onSurface,
                     fontFamily = FontAnybody,
                     fontWeight = FontWeight.Bold,
                     fontSize = 28.sp,
@@ -75,7 +73,7 @@ fun StatCard(
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = unit,
-                        color = OnSurfaceVariant,
+                        color = c.onSurfaceVariant,
                         fontFamily = FontSpaceGrotesk,
                         fontWeight = FontWeight.Medium,
                         fontSize = 12.sp,

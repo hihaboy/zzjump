@@ -9,14 +9,24 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -25,6 +35,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -36,16 +49,23 @@ import com.jumptool.data.estimateCalories
 import com.jumptool.pose.FramingStatus
 import com.jumptool.pose.PoseAnalyzer
 import com.jumptool.tts.JumpTts
+import com.jumptool.update.ReleaseUpdate
+import com.jumptool.update.UpdateCheckResult
+import com.jumptool.update.UpdateChecker
 import com.jumptool.ui.components.BottomTab
 import com.jumptool.ui.components.FlowBottomBar
 import com.jumptool.ui.history.HistoryScreen
+import com.jumptool.ui.i18n.AppLanguage
+import com.jumptool.ui.i18n.LocalAppStrings
+import com.jumptool.ui.i18n.stringsFor
 import com.jumptool.ui.onboarding.OnboardingScreen
 import com.jumptool.ui.result.ResultScreen
 import com.jumptool.ui.settings.SettingsScreen
 import com.jumptool.ui.settings.UserSettings
 import com.jumptool.ui.stats.StatsScreen
-import com.jumptool.ui.theme.Background
+import com.jumptool.ui.theme.AppThemeMode
 import com.jumptool.ui.theme.FlowStateTheme
+import com.jumptool.ui.theme.LocalFlowColors
 import com.jumptool.ui.workout.ONE_MINUTE_MS
 import com.jumptool.ui.workout.WorkoutMode
 import com.jumptool.ui.workout.WorkoutPhase
@@ -74,15 +94,13 @@ class MainActivity : ComponentActivity() {
         val app = application as FlowStateApp
 
         setContent {
-            FlowStateTheme {
-                FlowStateRoot(
-                    repository = app.repository,
-                    cameraGranted = cameraPermissionGranted,
-                    onRequestCamera = {
-                        permissionLauncher.launch(Manifest.permission.CAMERA)
-                    },
-                )
-            }
+            FlowStateRoot(
+                repository = app.repository,
+                cameraGranted = cameraPermissionGranted,
+                onRequestCamera = {
+                    permissionLauncher.launch(Manifest.permission.CAMERA)
+                },
+            )
         }
     }
 }
@@ -112,6 +130,8 @@ private fun FlowStateRoot(
     var settings by remember {
         mutableStateOf(
             UserSettings(
+                language = AppLanguage.fromCode(prefs.getString("app_language", AppLanguage.ZH.code)),
+                themeMode = AppThemeMode.fromCode(prefs.getString("theme_mode", AppThemeMode.System.code)),
                 onboardingDone = prefs.getBoolean("onboarding_done", false),
                 useFrontCamera = prefs.getBoolean("use_front", true),
                 ttsEnabled = prefs.getBoolean("tts", true),
@@ -125,6 +145,8 @@ private fun FlowStateRoot(
 
     fun persistSettings(s: UserSettings) {
         prefs.edit()
+            .putString("app_language", s.language.code)
+            .putString("theme_mode", s.themeMode.code)
             .putBoolean("onboarding_done", s.onboardingDone)
             .putBoolean("use_front", s.useFrontCamera)
             .putBoolean("tts", s.ttsEnabled)
@@ -172,6 +194,47 @@ private fun FlowStateRoot(
     var resultCalories by remember { mutableIntStateOf(0) }
     var resultSpeed by remember { mutableIntStateOf(0) }
 
+    // 在线更新状态
+    var availableUpdate by remember { mutableStateOf<ReleaseUpdate?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateStatusText by remember { mutableStateOf<String?>(null) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableFloatStateOf(0f) }
+    var downloadDetail by remember { mutableStateOf("") }
+    var downloadError by remember { mutableStateOf(false) }
+
+    fun triggerUpdateCheck(manual: Boolean) {
+        if (isCheckingUpdate) return
+        scope.launch {
+            isCheckingUpdate = true
+            if (manual) updateStatusText = null
+            when (val res = UpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)) {
+                is UpdateCheckResult.Available -> {
+                    availableUpdate = res.update
+                    updateStatusText = stringsFor(settings.language).formatFoundNewVersion(res.update.tagName)
+                    showUpdateDialog = true
+                }
+                UpdateCheckResult.UpToDate -> {
+                    if (manual) {
+                        updateStatusText = stringsFor(settings.language).alreadyUpToDate
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    if (manual) {
+                        updateStatusText = stringsFor(settings.language).updateCheckFailed
+                    }
+                }
+            }
+            isCheckingUpdate = false
+        }
+    }
+
+    // 启动时静默检查一次新版本
+    LaunchedEffect(Unit) {
+        triggerUpdateCheck(manual = false)
+    }
+
     val counter = remember {
         JumpCounterEngine(
             sensitivity = settings.sensitivity,
@@ -180,7 +243,10 @@ private fun FlowStateRoot(
         )
     }
     val tts = remember {
-        JumpTts(context).also { it.enabled = settings.ttsEnabled }
+        JumpTts(context, settings.language).also { it.enabled = settings.ttsEnabled }
+    }
+    LaunchedEffect(settings.language) {
+        tts.updateLanguage(settings.language)
     }
     DisposableEffect(Unit) {
         onDispose { tts.shutdown() }
@@ -266,39 +332,48 @@ private fun FlowStateRoot(
     val bestJumps by repository.observeBestJumps().collectAsState(initial = 0)
     var last7 by remember { mutableStateOf(List(7) { "·" to 0 }) }
 
-    LaunchedEffect(sessions) {
-        last7 = repository.last7DaysJumps()
+    LaunchedEffect(sessions, settings.language) {
+        last7 = repository.last7DaysJumps(english = settings.language == AppLanguage.EN)
     }
 
-    when (route) {
-        AppRoute.Onboarding -> {
-            OnboardingScreen(
-                onReady = {
-                    val next = settings.copy(onboardingDone = true)
-                    settings = next
-                    persistSettings(next)
-                    jumpCount = 0
-                    durationMs = 0
-                    isRunning = true
-                    workoutPhase = WorkoutPhase.Idle
-                    sessionStartedAt = System.currentTimeMillis()
-                    counter.reset()
-                    tts.reset()
-                    route = AppRoute.Main
-                    tab = BottomTab.Workout
-                    if (!cameraGranted) onRequestCamera()
-                },
-                cameraGranted = cameraGranted,
-                onRequestCamera = onRequestCamera,
-                soundEnabled = settings.ttsEnabled,
-                onSoundChange = {
-                    val next = settings.copy(ttsEnabled = it)
-                    settings = next
-                    tts.enabled = it
-                    persistSettings(next)
-                },
-            )
-        }
+    FlowStateTheme(themeMode = settings.themeMode) {
+        CompositionLocalProvider(LocalAppStrings provides stringsFor(settings.language)) {
+            when (route) {
+            AppRoute.Onboarding -> {
+                OnboardingScreen(
+                    onReady = {
+                        val next = settings.copy(onboardingDone = true)
+                        settings = next
+                        persistSettings(next)
+                        jumpCount = 0
+                        durationMs = 0
+                        isRunning = true
+                        workoutPhase = WorkoutPhase.Idle
+                        sessionStartedAt = System.currentTimeMillis()
+                        counter.reset()
+                        tts.reset()
+                        route = AppRoute.Main
+                        tab = BottomTab.Workout
+                        if (!cameraGranted) onRequestCamera()
+                    },
+                    language = settings.language,
+                    onLanguageChange = { lang ->
+                        val next = settings.copy(language = lang)
+                        settings = next
+                        tts.updateLanguage(lang)
+                        persistSettings(next)
+                    },
+                    cameraGranted = cameraGranted,
+                    onRequestCamera = onRequestCamera,
+                    soundEnabled = settings.ttsEnabled,
+                    onSoundChange = {
+                        val next = settings.copy(ttsEnabled = it)
+                        settings = next
+                        tts.enabled = it
+                        persistSettings(next)
+                    },
+                )
+            }
 
         AppRoute.Result -> {
             ResultScreen(
@@ -343,7 +418,7 @@ private fun FlowStateRoot(
 
         AppRoute.Main -> {
             Scaffold(
-                containerColor = Background,
+                containerColor = LocalFlowColors.current.background,
                 bottomBar = {
                     FlowBottomBar(selected = tab, onSelect = { tab = it })
                 },
@@ -464,16 +539,143 @@ private fun FlowStateRoot(
                                 onChange = { next ->
                                     settings = next
                                     tts.enabled = next.ttsEnabled
+                                    tts.updateLanguage(next.language)
                                     counter.updateSensitivity(next.sensitivity)
                                     counter.updateStrictRopeCheck(next.strictRopeCheck)
                                     counter.updateFilterDoubleBounce(next.filterDoubleBounce)
                                     persistSettings(next)
                                 },
+                                updateStatusText = updateStatusText,
+                                isCheckingUpdate = isCheckingUpdate,
+                                onCheckUpdate = { triggerUpdateCheck(manual = true) },
                             )
                         }
                     }
                 }
             }
+        }
+        }
+
+        // 在线更新弹窗（发现新版本时展示，支持应用内进度条下载安装 + 浏览器兜底）
+        val update = availableUpdate
+        if (showUpdateDialog && update != null) {
+            val s = LocalAppStrings.current
+            val c = LocalFlowColors.current
+            val sizeMb = if (update.apkSizeBytes > 0L) {
+                " · %.1f MB".format(update.apkSizeBytes / (1024f * 1024f))
+            } else {
+                ""
+            }
+            AlertDialog(
+                onDismissRequest = {
+                    if (!isDownloadingUpdate) showUpdateDialog = false
+                },
+                containerColor = c.surfaceContainer,
+                titleContentColor = c.onSurface,
+                textContentColor = c.onSurfaceVariant,
+                title = {
+                    Text(
+                        text = "${s.updateAvailableTitle} ${update.tagName}$sizeMb",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                    )
+                },
+                text = {
+                    Column {
+                        Text(
+                            text = update.notes.ifBlank { s.updateDefaultNotes },
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                        )
+                        if (isDownloadingUpdate) {
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text(
+                                text = if (downloadDetail.isNotBlank()) downloadDetail else s.updateDownloading,
+                                color = c.accentText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { downloadProgress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = c.accentText,
+                                trackColor = c.surfaceContainerHigh,
+                            )
+                        } else if (downloadError) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = s.updateDownloadFailed,
+                                color = androidx.compose.ui.graphics.Color(0xFFE53935),
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = !isDownloadingUpdate,
+                        onClick = {
+                            val apkUrl = update.apkUrl
+                            if (apkUrl.isNullOrBlank()) {
+                                UpdateChecker.openInBrowser(context, update.releaseUrl)
+                                showUpdateDialog = false
+                                return@TextButton
+                            }
+                            scope.launch {
+                                isDownloadingUpdate = true
+                                downloadError = false
+                                downloadProgress = 0f
+                                downloadDetail = s.updateDownloading
+                                val res = UpdateChecker.downloadApk(
+                                    context = context,
+                                    url = apkUrl,
+                                    fileName = update.apkName,
+                                ) { done, total ->
+                                    val mbDone = done / (1024f * 1024f)
+                                    if (total > 0L) {
+                                        val pct = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                        val mbTotal = total / (1024f * 1024f)
+                                        downloadProgress = pct
+                                        downloadDetail = "${(pct * 100).toInt()}% · %.1f / %.1f MB".format(mbDone, mbTotal)
+                                    } else {
+                                        downloadDetail = "%.1f MB".format(mbDone)
+                                    }
+                                }
+                                isDownloadingUpdate = false
+                                res.onSuccess { file ->
+                                    showUpdateDialog = false
+                                    if (!UpdateChecker.installApk(context, file)) {
+                                        UpdateChecker.openInBrowser(context, update.releaseUrl)
+                                    }
+                                }.onFailure {
+                                    downloadError = true
+                                }
+                            }
+                        },
+                    ) {
+                        Text(s.updateDownloadNow, color = c.accentText, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    if (!isDownloadingUpdate) {
+                        androidx.compose.foundation.layout.Row {
+                            TextButton(
+                                onClick = {
+                                    UpdateChecker.openInBrowser(context, update.apkUrl ?: update.releaseUrl)
+                                    showUpdateDialog = false
+                                },
+                            ) {
+                                Text(s.updateOpenBrowser, color = c.onSurfaceVariant)
+                            }
+                            TextButton(onClick = { showUpdateDialog = false }) {
+                                Text(s.updateLater, color = c.onSurfaceMuted)
+                            }
+                        }
+                    }
+                },
+            )
+        }
         }
     }
 }

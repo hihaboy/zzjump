@@ -42,6 +42,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jumptool.pose.FramingStatus
+import com.jumptool.ui.i18n.AppStrings
+import com.jumptool.ui.i18n.LocalAppStrings
 import com.jumptool.ui.theme.Background
 import com.jumptool.ui.theme.ElectricLime
 import com.jumptool.ui.theme.FontAnybody
@@ -54,10 +56,17 @@ import com.jumptool.ui.theme.OnSurfaceVariant
 enum class WorkoutPhase { Idle, Countdown, Running }
 
 /** 计时/计数模式 */
-enum class WorkoutMode(val label: String) {
-    OneMinute("1分钟定时"),
-    FixedCount("固定数量"),
-    Free("自由跳绳"),
+enum class WorkoutMode {
+    OneMinute,
+    FixedCount,
+    Free,
+    ;
+
+    fun label(s: AppStrings): String = when (this) {
+        OneMinute -> s.modeOneMinute
+        FixedCount -> s.modeFixedCount
+        Free -> s.modeFree
+    }
 }
 
 const val ONE_MINUTE_MS: Long = 60_000L
@@ -89,6 +98,7 @@ fun WorkoutScreen(
     isRunningActive: Boolean = true,
     cameraSlot: @Composable () -> Unit = {},
 ) {
+    val s = LocalAppStrings.current
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -116,9 +126,9 @@ fun WorkoutScreen(
         ) {
             StatusPill(
                 text = when (phase) {
-                    WorkoutPhase.Running -> if (isRunningActive) "计数中" else "已暂停"
-                    WorkoutPhase.Countdown -> "准备"
-                    WorkoutPhase.Idle -> if (fullBodyInFrame) "全身就绪" else "校准站位"
+                    WorkoutPhase.Running -> if (isRunningActive) s.statusCounting else s.statusPaused
+                    WorkoutPhase.Countdown -> s.statusCountdown
+                    WorkoutPhase.Idle -> if (fullBodyInFrame) s.statusBodyReady else s.statusFraming
                 },
                 dotColor = if ((phase == WorkoutPhase.Running && isRunningActive) || fullBodyInFrame) {
                     ElectricLime
@@ -126,7 +136,7 @@ fun WorkoutScreen(
                     OnSurfaceVariant
                 },
             )
-            GlassIconButton(Icons.Filled.Cached, "切换摄像头", onSwitchCamera)
+            GlassIconButton(Icons.Filled.Cached, s.switchCameraDesc, onSwitchCamera)
         }
 
         // 3) 顶部计数 + 指标（半透明深底，保证视频上可读）
@@ -146,26 +156,26 @@ fun WorkoutScreen(
                             val remainingMs = (ONE_MINUTE_MS - durationMs).coerceAtLeast(0L)
                             val isFinalTenSec = phase == WorkoutPhase.Running && remainingMs in 1L..10_000L
                             MetricPill(
-                                label = "剩余",
+                                label = s.metricLeft,
                                 value = formatCountdown(remainingMs),
                                 valueColor = if (isFinalTenSec) Color(0xFFFF6B4A) else ElectricLime,
                             )
-                            MetricPill("频率", "$jumpsPerMin 次/分")
+                            MetricPill(s.metricPace, s.formatPace(jumpsPerMin))
                         }
                         WorkoutMode.FixedCount -> {
                             val remaining = (targetCount - jumpCount).coerceAtLeast(0)
                             val isFinalTen = phase == WorkoutPhase.Running && remaining in 1..10
                             MetricPill(
-                                label = "剩余",
-                                value = "${remaining}个",
+                                label = s.metricLeft,
+                                value = s.formatRemainingReps(remaining),
                                 valueColor = if (isFinalTen) Color(0xFFFF6B4A) else ElectricLime,
                             )
-                            MetricPill("时长", formatDuration(durationMs))
-                            MetricPill("频率", "$jumpsPerMin 次/分")
+                            MetricPill(s.metricTime, formatDuration(durationMs))
+                            MetricPill(s.metricPace, s.formatPace(jumpsPerMin))
                         }
                         WorkoutMode.Free -> {
-                            MetricPill("时长", formatDuration(durationMs))
-                            MetricPill("频率", "$jumpsPerMin 次/分")
+                            MetricPill(s.metricTime, formatDuration(durationMs))
+                            MetricPill(s.metricPace, s.formatPace(jumpsPerMin))
                         }
                     }
                 }
@@ -174,7 +184,7 @@ fun WorkoutScreen(
 
         // 4) 倒计时大数字（3/2/1）居中
         if (phase == WorkoutPhase.Countdown) {
-            CountdownOverlay(value = countdownValue)
+            CountdownOverlay(value = countdownValue, goText = s.countdownGo)
         }
 
         // 5) 未全身入镜提示（仅 Idle）
@@ -189,7 +199,7 @@ fun WorkoutScreen(
                     .padding(horizontal = 24.dp, vertical = 18.dp),
             ) {
                 Text(
-                    text = framingStatus.hint,
+                    text = s.framingHint(framingStatus),
                     color = OnSurface,
                     fontFamily = FontSpaceGrotesk,
                     fontWeight = FontWeight.SemiBold,
@@ -226,9 +236,9 @@ fun WorkoutScreen(
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     val startLabel = when (mode) {
-                        WorkoutMode.OneMinute -> "开始 1 分钟跳绳"
-                        WorkoutMode.FixedCount -> "开始 $targetCount 个跳绳"
-                        WorkoutMode.Free -> "开始自由跳绳"
+                        WorkoutMode.OneMinute -> s.startOneMinute
+                        WorkoutMode.FixedCount -> s.formatStartFixed(targetCount)
+                        WorkoutMode.Free -> s.startFree
                     }
                     GlassButton(
                         text = startLabel,
@@ -238,7 +248,6 @@ fun WorkoutScreen(
                     )
                 }
                 WorkoutPhase.Countdown -> {
-                    // 倒计时中不显示控制，避免误触
                     Spacer(modifier = Modifier.height(4.dp))
                 }
                 WorkoutPhase.Running -> {
@@ -249,13 +258,13 @@ fun WorkoutScreen(
                     ) {
                         GlassIconButton(
                             if (isRunningActive) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            if (isRunningActive) "暂停" else "继续",
+                            if (isRunningActive) s.pauseDesc else s.resumeDesc,
                             onTogglePause,
                             large = true,
                         )
-                        GlassIconButton(Icons.Filled.Refresh, "清零", onReset, large = true)
+                        GlassIconButton(Icons.Filled.Refresh, s.resetDesc, onReset, large = true)
                         GlassButton(
-                            text = "结束",
+                            text = s.stopButton,
                             enabled = true,
                             onClick = onStop,
                             modifier = Modifier.weight(1f),
@@ -300,7 +309,7 @@ private fun OverlayJumpCounter(count: Int) {
 }
 
 @Composable
-private fun CountdownOverlay(value: Int) {
+private fun CountdownOverlay(value: Int, goText: String) {
     val scale = remember { Animatable(0.6f) }
     LaunchedEffect(value) {
         scale.snapTo(0.6f)
@@ -318,7 +327,7 @@ private fun CountdownOverlay(value: Int) {
                 .border(3.dp, ElectricLime, CircleShape),
         ) {
             Text(
-                text = if (value > 0) value.toString() else "开始",
+                text = if (value > 0) value.toString() else goText,
                 color = ElectricLime,
                 fontFamily = FontAnybody,
                 fontWeight = FontWeight.ExtraBold,
@@ -394,6 +403,7 @@ private fun ModeSelector(
     onSelect: (WorkoutMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val s = LocalAppStrings.current
     Row(
         modifier = modifier
             .background(Color(0x99000000), RoundedCornerShape(12.dp))
@@ -415,7 +425,7 @@ private fun ModeSelector(
                     .padding(vertical = 10.dp),
             ) {
                 Text(
-                    text = item.label,
+                    text = item.label(s),
                     color = if (active) OnPrimary else OnSurface,
                     fontFamily = FontSpaceGrotesk,
                     fontWeight = FontWeight.Bold,
@@ -432,6 +442,7 @@ private fun TargetCountSelector(
     onChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val s = LocalAppStrings.current
     Column(
         modifier = modifier
             .background(Color(0x99000000), RoundedCornerShape(12.dp))
@@ -479,7 +490,7 @@ private fun TargetCountSelector(
                 onClick = { onChange((targetCount - 10).coerceIn(10, 990)) },
             )
             Text(
-                text = "目标 $targetCount 个",
+                text = s.formatTargetLabel(targetCount),
                 color = ElectricLime,
                 fontFamily = FontSpaceGrotesk,
                 fontWeight = FontWeight.Bold,

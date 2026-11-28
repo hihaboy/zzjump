@@ -1,6 +1,9 @@
 package com.jumptool.ui.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,24 +29,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jumptool.BuildConfig
-import com.jumptool.ui.theme.Background
-import com.jumptool.ui.theme.ElectricLime
+import com.jumptool.ui.i18n.AppLanguage
+import com.jumptool.ui.i18n.LocalAppStrings
+import com.jumptool.ui.theme.AppThemeMode
 import com.jumptool.ui.theme.FontAnybody
 import com.jumptool.ui.theme.FontHanken
 import com.jumptool.ui.theme.FontSpaceGrotesk
-import com.jumptool.ui.theme.OnPrimary
-import com.jumptool.ui.theme.OnSurface
-import com.jumptool.ui.theme.OnSurfaceVariant
+import com.jumptool.ui.theme.LocalFlowColors
 import com.jumptool.ui.theme.Spacing
-import com.jumptool.ui.theme.SurfaceContainer
-import com.jumptool.ui.theme.SurfaceContainerHigh
 
 data class UserSettings(
+    val language: AppLanguage = AppLanguage.ZH,
+    val themeMode: AppThemeMode = AppThemeMode.System,
     val useFrontCamera: Boolean = true,
     val ttsEnabled: Boolean = true,
-    val sensitivity: Float = 0.65f, // 0=迟钝 1=灵敏（默认偏灵敏，适配 100–300 次/分）
-    val strictRopeCheck: Boolean = false, // 严格摇绳防作弊校验（默认关闭：温和防误计）
-    val filterDoubleBounce: Boolean = true, // 垫步过滤：跳2次、绳1次算1次（默认开启）
+    val sensitivity: Float = 0.65f,
+    val strictRopeCheck: Boolean = false,
+    val filterDoubleBounce: Boolean = true,
     val bodyWeightKg: Float = 60f,
     val onboardingDone: Boolean = false,
 )
@@ -52,20 +54,25 @@ data class UserSettings(
 fun SettingsScreen(
     settings: UserSettings,
     onChange: (UserSettings) -> Unit,
+    updateStatusText: String? = null,
+    isCheckingUpdate: Boolean = false,
+    onCheckUpdate: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val s = LocalAppStrings.current
+    val c = LocalFlowColors.current
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Background)
+            .background(c.background)
             .statusBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = Spacing.container),
     ) {
         Spacer(modifier = Modifier.height(24.dp))
         Text(
-            "设置",
-            color = ElectricLime,
+            s.settingsTag,
+            color = c.accentText,
             fontFamily = FontSpaceGrotesk,
             fontWeight = FontWeight.Bold,
             fontSize = 13.sp,
@@ -73,8 +80,8 @@ fun SettingsScreen(
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            "个人设置",
-            color = OnSurface,
+            s.settingsTitle,
+            color = c.onSurface,
             fontFamily = FontAnybody,
             fontWeight = FontWeight.Bold,
             fontSize = 32.sp,
@@ -82,10 +89,107 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(28.dp))
 
+        // 语言切换（中文 / English）
+        SettingCard {
+            Column {
+                Text(
+                    s.languageTitle,
+                    color = c.onSurface,
+                    fontFamily = FontSpaceGrotesk,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                )
+                Text(
+                    s.languageSubtitle,
+                    color = c.onSurfaceVariant,
+                    fontFamily = FontHanken,
+                    fontSize = 12.sp,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(AppLanguage.ZH to s.langZh, AppLanguage.EN to s.langEn).forEach { (lang, label) ->
+                        val active = settings.language == lang
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) c.accentFill else c.surfaceContainerHigh)
+                                .clickable { onChange(settings.copy(language = lang)) }
+                                .padding(vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) c.onAccentFill else c.onSurface,
+                                fontFamily = FontSpaceGrotesk,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // 外观主题切换（跟随系统 / 白天 / 夜晚）
+        SettingCard {
+            Column {
+                Text(
+                    s.themeTitle,
+                    color = c.onSurface,
+                    fontFamily = FontSpaceGrotesk,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                )
+                Text(
+                    s.themeSubtitle,
+                    color = c.onSurfaceVariant,
+                    fontFamily = FontHanken,
+                    fontSize = 12.sp,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(
+                        AppThemeMode.System to s.themeSystem,
+                        AppThemeMode.Light to s.themeLight,
+                        AppThemeMode.Dark to s.themeDark,
+                    ).forEach { (mode, label) ->
+                        val active = settings.themeMode == mode
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) c.accentFill else c.surfaceContainerHigh)
+                                .clickable { onChange(settings.copy(themeMode = mode)) }
+                                .padding(vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) c.onAccentFill else c.onSurface,
+                                fontFamily = FontSpaceGrotesk,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
         SettingCard {
             ToggleRow(
-                title = "前置摄像头",
-                subtitle = "关闭则使用后置",
+                title = s.frontCameraTitle,
+                subtitle = s.frontCameraSub,
                 checked = settings.useFrontCamera,
                 onCheckedChange = { onChange(settings.copy(useFrontCamera = it)) },
             )
@@ -93,8 +197,8 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(12.dp))
         SettingCard {
             ToggleRow(
-                title = "语音播报",
-                subtitle = "倒计时、30/50/60秒及 100/150/170/180 个提醒",
+                title = s.voiceTitle,
+                subtitle = s.voiceSub,
                 checked = settings.ttsEnabled,
                 onCheckedChange = { onChange(settings.copy(ttsEnabled = it)) },
             )
@@ -102,8 +206,8 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(12.dp))
         SettingCard {
             ToggleRow(
-                title = "垫步过滤",
-                subtitle = "识别一摇两跳垫步，跳2次绳1次算1次",
+                title = s.doubleBounceTitle,
+                subtitle = s.doubleBounceSub,
                 checked = settings.filterDoubleBounce,
                 onCheckedChange = { onChange(settings.copy(filterDoubleBounce = it)) },
             )
@@ -111,8 +215,8 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(12.dp))
         SettingCard {
             ToggleRow(
-                title = "摇绳防作弊校验",
-                subtitle = "开启后需手腕协同摇绳才计数（类似体测模式）",
+                title = s.strictRopeTitle,
+                subtitle = s.strictRopeSub,
                 checked = settings.strictRopeCheck,
                 onCheckedChange = { onChange(settings.copy(strictRopeCheck = it)) },
             )
@@ -121,15 +225,15 @@ fun SettingsScreen(
         SettingCard {
             Column {
                 Text(
-                    "灵敏度",
-                    color = OnSurface,
+                    s.sensitivityTitle,
+                    color = c.onSurface,
                     fontFamily = FontSpaceGrotesk,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp,
                 )
                 Text(
-                    "低 = 过滤小晃 · 高 = 更易计数（快跳可调高）",
-                    color = OnSurfaceVariant,
+                    s.sensitivitySub,
+                    color = c.onSurfaceVariant,
                     fontFamily = FontHanken,
                     fontSize = 12.sp,
                 )
@@ -137,9 +241,9 @@ fun SettingsScreen(
                     value = settings.sensitivity,
                     onValueChange = { onChange(settings.copy(sensitivity = it)) },
                     colors = SliderDefaults.colors(
-                        thumbColor = ElectricLime,
-                        activeTrackColor = ElectricLime,
-                        inactiveTrackColor = SurfaceContainerHigh,
+                        thumbColor = c.accentFill,
+                        activeTrackColor = c.accentText,
+                        inactiveTrackColor = c.surfaceContainerHigh,
                     ),
                 )
             }
@@ -149,8 +253,8 @@ fun SettingsScreen(
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "体重",
-                        color = OnSurface,
+                        s.bodyWeightTitle,
+                        color = c.onSurface,
                         fontFamily = FontSpaceGrotesk,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 15.sp,
@@ -158,15 +262,15 @@ fun SettingsScreen(
                     )
                     Text(
                         "${settings.bodyWeightKg.toInt()} kg",
-                        color = ElectricLime,
+                        color = c.accentText,
                         fontFamily = FontAnybody,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp,
                     )
                 }
                 Text(
-                    "用于估算卡路里（非医疗级）",
-                    color = OnSurfaceVariant,
+                    s.bodyWeightSub,
+                    color = c.onSurfaceVariant,
                     fontFamily = FontHanken,
                     fontSize = 12.sp,
                 )
@@ -175,10 +279,55 @@ fun SettingsScreen(
                     onValueChange = { onChange(settings.copy(bodyWeightKg = it)) },
                     valueRange = 30f..120f,
                     colors = SliderDefaults.colors(
-                        thumbColor = ElectricLime,
-                        activeTrackColor = ElectricLime,
-                        inactiveTrackColor = SurfaceContainerHigh,
+                        thumbColor = c.accentFill,
+                        activeTrackColor = c.accentText,
+                        inactiveTrackColor = c.surfaceContainerHigh,
                     ),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        // 在线检查更新
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(c.surfaceContainer)
+                .clickable(enabled = !isCheckingUpdate, onClick = onCheckUpdate)
+                .padding(16.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        s.checkUpdateTitle,
+                        color = c.onSurface,
+                        fontFamily = FontSpaceGrotesk,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                    )
+                    Text(
+                        when {
+                            isCheckingUpdate -> s.checkingUpdate
+                            !updateStatusText.isNullOrBlank() -> updateStatusText
+                            else -> s.checkUpdateIdleSub
+                        },
+                        color = if (!updateStatusText.isNullOrBlank() && !isCheckingUpdate) c.accentText else c.onSurfaceVariant,
+                        fontFamily = FontHanken,
+                        fontSize = 12.sp,
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    "v${BuildConfig.VERSION_NAME}",
+                    color = c.accentText,
+                    fontFamily = FontSpaceGrotesk,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
                 )
             }
         }
@@ -186,7 +335,7 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(32.dp))
         Text(
             "zz跳绳 · zzjump v${BuildConfig.VERSION_NAME}",
-            color = OnSurfaceVariant,
+            color = c.onSurfaceVariant,
             fontFamily = FontSpaceGrotesk,
             fontSize = 11.sp,
             letterSpacing = 1.sp,
@@ -197,11 +346,12 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingCard(content: @Composable () -> Unit) {
+    val c = LocalFlowColors.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .background(SurfaceContainer)
+            .background(c.surfaceContainer)
             .padding(16.dp),
     ) {
         content()
@@ -215,20 +365,21 @@ private fun ToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    val c = LocalFlowColors.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = OnSurface, fontFamily = FontSpaceGrotesk, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-            Text(subtitle, color = OnSurfaceVariant, fontFamily = FontHanken, fontSize = 12.sp)
+            Text(title, color = c.onSurface, fontFamily = FontSpaceGrotesk, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Text(subtitle, color = c.onSurfaceVariant, fontFamily = FontHanken, fontSize = 12.sp)
         }
         Spacer(modifier = Modifier.width(8.dp))
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = OnPrimary,
-                checkedTrackColor = ElectricLime,
-                uncheckedThumbColor = OnSurfaceVariant,
-                uncheckedTrackColor = SurfaceContainerHigh,
+                checkedThumbColor = c.onAccentFill,
+                checkedTrackColor = c.accentFill,
+                uncheckedThumbColor = c.onSurfaceVariant,
+                uncheckedTrackColor = c.surfaceContainerHigh,
             ),
         )
     }

@@ -27,21 +27,28 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.jumptool.ui.theme.ElectricLime
+import com.jumptool.ui.i18n.AppStrings
+import com.jumptool.ui.i18n.LocalAppStrings
 import com.jumptool.ui.theme.FontSpaceGrotesk
-import com.jumptool.ui.theme.OnPrimary
-import com.jumptool.ui.theme.OnSurfaceMuted
-import com.jumptool.ui.theme.SurfaceContainerLow
+import com.jumptool.ui.theme.LocalFlowColors
 
-enum class BottomTab(val label: String, val icon: ImageVector) {
-    Workout("训练", Icons.Filled.FitnessCenter),
-    History("历史", Icons.Filled.History),
-    Stats("统计", Icons.Filled.BarChart),
-    Profile("设置", Icons.Filled.Person),
+enum class BottomTab(val icon: ImageVector) {
+    Workout(Icons.Filled.FitnessCenter),
+    History(Icons.Filled.History),
+    Stats(Icons.Filled.BarChart),
+    Profile(Icons.Filled.Person),
+    ;
+
+    fun label(s: AppStrings): String = when (this) {
+        Workout -> s.navWorkout
+        History -> s.navHistory
+        Stats -> s.navStats
+        Profile -> s.navSettings
+    }
 }
 
 /**
- * 底部导航：选中项柠檬绿胶囊底
+ * 底部导航：选中项柠檬绿胶囊底（自适应浅/深色）
  */
 @Composable
 fun FlowBottomBar(
@@ -49,10 +56,12 @@ fun FlowBottomBar(
     onSelect: (BottomTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val s = LocalAppStrings.current
+    val c = LocalFlowColors.current
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(SurfaceContainerLow)
+            .background(c.surfaceContainerLow)
             .navigationBarsPadding()
             .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
@@ -60,6 +69,7 @@ fun FlowBottomBar(
     ) {
         BottomTab.entries.forEach { tab ->
             val isSelected = tab == selected
+            val title = tab.label(s)
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
@@ -71,22 +81,22 @@ fun FlowBottomBar(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .background(
-                            if (isSelected) ElectricLime else androidx.compose.ui.graphics.Color.Transparent,
+                            if (isSelected) c.accentFill else androidx.compose.ui.graphics.Color.Transparent,
                             RoundedCornerShape(50),
                         )
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                 ) {
                     Icon(
                         imageVector = tab.icon,
-                        contentDescription = tab.label,
-                        tint = if (isSelected) OnPrimary else OnSurfaceMuted,
+                        contentDescription = title,
+                        tint = if (isSelected) c.onAccentFill else c.onSurfaceMuted,
                         modifier = Modifier.size(22.dp),
                     )
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = tab.label,
-                    color = if (isSelected) ElectricLime else OnSurfaceMuted,
+                    text = title,
+                    color = if (isSelected) c.accentText else c.onSurfaceMuted,
                     fontFamily = FontSpaceGrotesk,
                     fontWeight = FontWeight.Bold,
                     fontSize = 10.sp,

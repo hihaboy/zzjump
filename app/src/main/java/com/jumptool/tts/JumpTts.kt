@@ -8,32 +8,36 @@ import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import com.jumptool.ui.i18n.AppLanguage
 import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 语音播报封装 —— 系统 TTS + 蜂鸣兜底
- * - 开始前倒计时 3/2/1/开始
+ * 双语语音播报封装 —— 系统 TTS + 蜂鸣兜底
+ * - 开始前倒计时 3/2/1/开始（Go）
  * - 1 分钟计时节点提醒：30秒 / 50秒 / 60秒时间到
- * - 计数里程碑提醒：100 / 150 / 170 / 180 个
- *
- * 仅在 TTS 未就绪或播报异常时使用 ToneGenerator 蜂鸣兜底，避免提示音掩盖人声。
+ * - 固定数量达标提醒与 100 / 150 / 170 / 180 计数里程碑提醒
  */
-class JumpTts(context: Context) : TextToSpeech.OnInitListener {
+class JumpTts(
+    context: Context,
+    initialLanguage: AppLanguage = AppLanguage.ZH,
+) : TextToSpeech.OnInitListener {
 
     private val appContext = context.applicationContext
     private var tts: TextToSpeech? = TextToSpeech(appContext, this)
     @Volatile
     private var ready: Boolean = false
     var enabled: Boolean = true
+    @Volatile
+    var language: AppLanguage = initialLanguage
+        private set
 
     private val countMilestones = intArrayOf(100, 150, 170, 180)
     private val announcedCounts = mutableSetOf<Int>()
     private val pending = ConcurrentLinkedQueue<String>()
     private val utterId = AtomicInteger(0)
 
-    // 蜂鸣兜底：媒体流，仅在 TTS 不可用时启用
     private var tone: ToneGenerator? = try {
         ToneGenerator(AudioManager.STREAM_MUSIC, 85)
     } catch (e: Exception) {
@@ -46,6 +50,15 @@ class JumpTts(context: Context) : TextToSpeech.OnInitListener {
         putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
     }
 
+    fun updateLanguage(lang: AppLanguage) {
+        if (language == lang) return
+        language = lang
+        val engine = tts
+        if (ready && engine != null) {
+            pickLanguage(engine, lang)
+        }
+    }
+
     override fun onInit(status: Int) {
         if (status != TextToSpeech.SUCCESS) {
             Log.e(TAG, "TTS init failed status=$status")
@@ -55,7 +68,6 @@ class JumpTts(context: Context) : TextToSpeech.OnInitListener {
         val engine = tts ?: return
 
         try {
-            // USAGE_MEDIA：走媒体音量，音量键可调
             engine.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -66,7 +78,7 @@ class JumpTts(context: Context) : TextToSpeech.OnInitListener {
             Log.w(TAG, "setAudioAttributes failed", e)
         }
 
-        val langOk = pickLanguage(engine)
+        val langOk = pickLanguage(engine, language)
         if (!langOk) {
             Log.w(TAG, "no suitable TTS language, keep default")
         }
@@ -98,19 +110,23 @@ class JumpTts(context: Context) : TextToSpeech.OnInitListener {
         })
 
         ready = true
-        Log.i(TAG, "TTS ready engine=${engine.defaultEngine} langOk=$langOk")
+        Log.i(TAG, "TTS ready engine=${engine.defaultEngine} lang=$language langOk=$langOk")
         flushPending()
         logMusicVolume()
     }
 
-    private fun pickLanguage(engine: TextToSpeech): Boolean {
-        val candidates = listOf(
-            Locale.SIMPLIFIED_CHINESE,
-            Locale.CHINESE,
-            Locale.TRADITIONAL_CHINESE,
-            Locale.getDefault(),
-            Locale.US,
-        )
+    private fun pickLanguage(engine: TextToSpeech, lang: AppLanguage): Boolean {
+        val candidates = if (lang == AppLanguage.EN) {
+            listOf(Locale.US, Locale.ENGLISH, Locale.UK, Locale.getDefault())
+        } else {
+            listOf(
+                Locale.SIMPLIFIED_CHINESE,
+                Locale.CHINESE,
+                Locale.TRADITIONAL_CHINESE,
+                Locale.getDefault(),
+                Locale.US,
+            )
+        }
         for (locale in candidates) {
             try {
                 val r = engine.setLanguage(locale)
@@ -132,9 +148,6 @@ class JumpTts(context: Context) : TextToSpeech.OnInitListener {
             val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
             val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
             Log.i(TAG, "STREAM_MUSIC volume=$cur/$max")
-            if (cur == 0) {
-                Log.w(TAG, "媒体音量为 0，TTS 会无声，请调高媒体音量")
-            }
         } catch (e: Exception) {
             Log.w(TAG, "volume check failed", e)
         }
@@ -145,7 +158,8 @@ class JumpTts(context: Context) : TextToSpeech.OnInitListener {
         if (!enabled || count <= 0) return
         for (milestone in countMilestones) {
             if (count >= milestone && announcedCounts.add(milestone)) {
-                speak("${milestone}个", flush = false, fallbackTone = ToneGenerator.TONE_PROP_BEEP)
+                val text = if (language == AppLanguage.EN) "$milestone jumps" else "${milestone}个"
+                speak(text, flush = false, fallbackTone = ToneGenerator.TONE_PROP_BEEP)
             }
         }
     }
@@ -155,34 +169,58 @@ class JumpTts(context: Context) : TextToSpeech.OnInitListener {
         speak(n.toString(), flush = true, fallbackTone = ToneGenerator.TONE_PROP_BEEP2)
     }
 
-    /** 开始提示：清晰播报“开始”，不被蜂鸣声遮挡 */
+    /** 开始提示 */
     fun speakGo() {
-        speak("开始", flush = true, fallbackTone = ToneGenerator.TONE_PROP_ACK)
+        val text = if (language == AppLanguage.EN) "Go!" else "开始"
+        speak(text, flush = true, fallbackTone = ToneGenerator.TONE_PROP_ACK)
     }
 
     /** 1 分钟定时过程中的时间节点提醒（30秒 / 50秒） */
     fun speakTimeMark(seconds: Int) {
-        val text = when (seconds) {
-            30 -> "30秒，时间过半"
-            50 -> "50秒，最后10秒"
-            else -> "${seconds}秒"
+        val text = if (language == AppLanguage.EN) {
+            when (seconds) {
+                30 -> "30 seconds, halfway"
+                50 -> "50 seconds, 10 seconds left"
+                else -> "$seconds seconds"
+            }
+        } else {
+            when (seconds) {
+                30 -> "30秒，时间过半"
+                50 -> "50秒，最后10秒"
+                else -> "${seconds}秒"
+            }
         }
         speak(text, flush = false, fallbackTone = ToneGenerator.TONE_PROP_BEEP2)
     }
 
     /** 1 分钟倒计时结束提醒 */
     fun speakTimeUp(count: Int) {
-        speak("时间到，完成${count}次", flush = true, fallbackTone = ToneGenerator.TONE_PROP_ACK)
+        val text = if (language == AppLanguage.EN) {
+            "Time's up, $count jumps"
+        } else {
+            "时间到，完成${count}次"
+        }
+        speak(text, flush = true, fallbackTone = ToneGenerator.TONE_PROP_ACK)
     }
 
     /** 固定数量模式达标提醒 */
     fun speakTargetReached(count: Int) {
-        speak("目标达成，完成${count}个", flush = true, fallbackTone = ToneGenerator.TONE_PROP_ACK)
+        val text = if (language == AppLanguage.EN) {
+            "Goal reached, $count jumps"
+        } else {
+            "目标达成，完成${count}个"
+        }
+        speak(text, flush = true, fallbackTone = ToneGenerator.TONE_PROP_ACK)
     }
 
     /** 手动结束会话提醒 */
     fun speakSessionComplete(count: Int) {
-        speak("完成${count}次", flush = true, fallbackTone = ToneGenerator.TONE_PROP_ACK)
+        val text = if (language == AppLanguage.EN) {
+            "Workout complete, $count jumps"
+        } else {
+            "完成${count}次"
+        }
+        speak(text, flush = true, fallbackTone = ToneGenerator.TONE_PROP_ACK)
     }
 
     fun speak(
