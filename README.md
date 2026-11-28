@@ -2,6 +2,10 @@
 
 基于 CameraX + ML Kit 高精度姿态识别的离线安卓 AI 跳绳计数应用，针对 160–199 次/分竞速与中小学生体测跳绳场景优化。
 
+## 下载安装
+
+前往 [GitHub Releases](https://github.com/hihaboy/zzjump/releases) 下载最新版本安装包（如 `zzjump v1.0.0.apk`），在安卓手机上直接安装即可。
+
 ## 核心功能
 
 - **三种跳绳模式**：

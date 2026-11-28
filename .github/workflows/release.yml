@@ -1,0 +1,66 @@
+name: Build and Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests and build APK
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleDebug --no-daemon --console=plain
+
+      - name: Locate APK and resolve tag
+        id: meta
+        run: |
+          APK_PATH="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)"
+          if [ -z "$APK_PATH" ]; then
+            echo "APK not found" >&2
+            exit 1
+          fi
+          APK_NAME="$(basename "$APK_PATH")"
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+          else
+            VER="$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
+            TAG_NAME="v${VER}"
+          fi
+          echo "apk_path=${APK_PATH}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Built: ${APK_NAME} (tag: ${TAG_NAME})"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APK_PATH: ${{ steps.meta.outputs.apk_path }}
+          APK_NAME: ${{ steps.meta.outputs.apk_name }}
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "${APK_PATH}#${APK_NAME}" --clobber
+          else
+            gh release create "$TAG_NAME" "${APK_PATH}#${APK_NAME}" \
+              --title "zzjump ${TAG_NAME}" \
+              --notes "zz跳绳（zzjump）${TAG_NAME} 安卓安装包，直接下载下方 APK 安装即可。"
+          fi
