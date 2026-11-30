@@ -225,7 +225,7 @@ private fun FlowStateRoot(
     var isDownloadingUpdate by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableFloatStateOf(0f) }
     var downloadDetail by remember { mutableStateOf("") }
-    var downloadError by remember { mutableStateOf(false) }
+    var downloadErrorMsg by remember { mutableStateOf<String?>(null) }
     var downloadJob by remember { mutableStateOf<Job?>(null) }
     var pendingInstallFile by remember { mutableStateOf<File?>(null) }
     var needInstallPermissionHint by remember { mutableStateOf(false) }
@@ -704,10 +704,10 @@ private fun FlowStateRoot(
                                 fontSize = 12.sp,
                                 lineHeight = 18.sp,
                             )
-                        } else if (downloadError) {
+                        } else if (downloadErrorMsg != null) {
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                text = s.updateDownloadFailed,
+                                text = "${s.updateDownloadFailed}（$downloadErrorMsg）",
                                 color = androidx.compose.ui.graphics.Color(0xFFE53935),
                                 fontSize = 12.sp,
                             )
@@ -741,7 +741,7 @@ private fun FlowStateRoot(
                             }
                             downloadJob = scope.launch {
                                 isDownloadingUpdate = true
-                                downloadError = false
+                                downloadErrorMsg = null
                                 needInstallPermissionHint = false
                                 downloadProgress = 0f
                                 downloadDetail = s.updateDownloading
@@ -772,8 +772,8 @@ private fun FlowStateRoot(
                                                 UpdateChecker.openInBrowser(context, update.releaseUrl)
                                             }
                                         }
-                                    }.onFailure {
-                                        downloadError = true
+                                    }.onFailure { err ->
+                                        downloadErrorMsg = err.message ?: "unknown"
                                     }
                                 } catch (_: CancellationException) {
                                     downloadDetail = ""

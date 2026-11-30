@@ -15,3 +15,6 @@
 .stitch_extract/
 design/
 compile-log.txt
+*.jks
+*.keystore
+keystore.properties

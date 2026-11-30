@@ -1,19 +1,21 @@
 package com.jumptool.update
 
+import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.coroutines.coroutineContext
@@ -35,7 +37,7 @@ sealed class UpdateCheckResult {
 }
 
 /**
- * 在线更新检查与 APK 下载安装器（对接 GitHub Releases，无额外第三方网络库依赖）
+ * 在线更新检查与 APK 下载安装器（对接 GitHub Releases，使用系统 DownloadManager 稳定下载）
  */
 object UpdateChecker {
     private const val TAG = "UpdateChecker"
@@ -72,8 +74,8 @@ object UpdateChecker {
         try {
             conn = (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 8_000
-                readTimeout = 8_000
+                connectTimeout = 10_000
+                readTimeout = 10_000
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "zzjump-android/$currentVersion")
             }
@@ -133,7 +135,8 @@ object UpdateChecker {
     }
 
     /**
-     * 流式下载 APK 到应用私有缓存目录（下载前清理旧包，支持协程取消，进度回调切回主线程）
+     * 使用 Android 系统 DownloadManager 下载 APK 到应用专属外部下载目录（零存储权限，
+     * 兼容移动网络/VPN 重连，同时在系统通知栏与弹窗同步展示实时进度）。
      */
     suspend fun downloadApk(
         context: Context,
@@ -141,90 +144,99 @@ object UpdateChecker {
         fileName: String,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-        // 清理历史下载残留，避免多版本 ~100MB APK 堆积
-        dir.listFiles()?.forEach { old ->
-            runCatching { old.delete() }
+        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+            ?: return@withContext Result.failure(IllegalStateException("DownloadManager unavailable"))
+
+        val downloadDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: return@withContext Result.failure(IllegalStateException("Storage unavailable"))
+        downloadDir.mkdirs()
+
+        // 清理历史旧版安装包，防止多版本 ~100MB 堆积
+        downloadDir.listFiles()?.forEach { old ->
+            if (old.name.endsWith(".apk", ignoreCase = true)) {
+                runCatching { old.delete() }
+            }
         }
 
-        val safeName = fileName.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifBlank { "zzjump-update.apk" }
-        val targetFile = File(dir, safeName)
-        val partFile = File(dir, "$safeName.part")
+        val safeName = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .let { if (it.endsWith(".apk", ignoreCase = true)) it else "$it.apk" }
+        val targetFile = File(downloadDir, safeName)
+        if (targetFile.exists()) targetFile.delete()
 
-        var currentUrl = url
-        var conn: HttpURLConnection? = null
+        var downloadId = -1L
         try {
-            var redirects = 0
-            while (redirects < 6) {
+            val request = DownloadManager.Request(Uri.parse(url)).apply {
+                setTitle(fileName)
+                setMimeType("application/vnd.android.package-archive")
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setAllowedOverMetered(true)
+                setAllowedOverRoaming(true)
+                setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, safeName)
+            }
+            downloadId = dm.enqueue(request)
+
+            val query = DownloadManager.Query().setFilterById(downloadId)
+            while (true) {
                 coroutineContext.ensureActive()
-                conn?.disconnect()
-                conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = false
-                    requestMethod = "GET"
-                    connectTimeout = 15_000
-                    readTimeout = 30_000
-                    setRequestProperty("User-Agent", "zzjump-android")
-                }
-                val code = conn.responseCode
-                if (code in listOf(301, 302, 303, 307, 308)) {
-                    val loc = conn.getHeaderField("Location") ?: break
-                    currentUrl = URL(URL(currentUrl), loc).toString()
-                    redirects++
-                    continue
-                }
-                if (code !in 200..299) {
-                    return@withContext Result.failure(IllegalStateException("HTTP $code"))
-                }
-                break
-            }
+                var status = DownloadManager.STATUS_PENDING
+                var reason = 0
+                var downloaded = 0L
+                var total = -1L
 
-            val activeConn = conn ?: return@withContext Result.failure(IllegalStateException("no connection"))
-            val total = activeConn.contentLengthLong
-            var downloaded = 0L
-            var lastEmit = 0L
-
-            activeConn.inputStream.use { input ->
-                FileOutputStream(partFile).use { output ->
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        coroutineContext.ensureActive()
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        output.write(buf, 0, read)
-                        downloaded += read
-                        val now = System.currentTimeMillis()
-                        if (now - lastEmit >= 120L) {
-                            lastEmit = now
-                            val snapDone = downloaded
-                            withContext(Dispatchers.Main) {
-                                onProgress(snapDone, total)
-                            }
-                        }
+                dm.query(query)?.use { cursor ->
+                    if (!cursor.moveToFirst()) {
+                        return@withContext Result.failure(IllegalStateException("Download cancelled"))
                     }
-                    output.flush()
+                    val statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                    val reasonIdx = cursor.getColumnIndex(DownloadManager.COLUMN_REASON)
+                    val dlIdx = cursor.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                    val totalIdx = cursor.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                    if (statusIdx >= 0) status = cursor.getInt(statusIdx)
+                    if (reasonIdx >= 0) reason = cursor.getInt(reasonIdx)
+                    if (dlIdx >= 0) downloaded = cursor.getLong(dlIdx)
+                    if (totalIdx >= 0) total = cursor.getLong(totalIdx)
                 }
-            }
-            val finalDone = downloaded
-            withContext(Dispatchers.Main) {
-                onProgress(finalDone, total)
-            }
 
-            if (targetFile.exists()) targetFile.delete()
-            if (!partFile.renameTo(targetFile)) {
-                partFile.copyTo(targetFile, overwrite = true)
-                partFile.delete()
+                withContext(Dispatchers.Main) {
+                    onProgress(downloaded, total)
+                }
+
+                when (status) {
+                    DownloadManager.STATUS_SUCCESSFUL -> {
+                        if (targetFile.exists() && targetFile.length() > 0L) {
+                            return@withContext Result.success(targetFile)
+                        }
+                        return@withContext Result.failure(IllegalStateException("APK file missing"))
+                    }
+                    DownloadManager.STATUS_FAILED -> {
+                        return@withContext Result.failure(IllegalStateException(formatDmError(reason)))
+                    }
+                }
+                delay(250L)
             }
-            Result.success(targetFile)
         } catch (e: CancellationException) {
-            partFile.delete()
+            if (downloadId >= 0L) runCatching { dm.remove(downloadId) }
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "downloadApk failed", e)
-            partFile.delete()
-            Result.failure(e)
-        } finally {
-            conn?.disconnect()
+            if (downloadId >= 0L) runCatching { dm.remove(downloadId) }
+            return@withContext Result.failure(e)
         }
+        @Suppress("UNREACHABLE_CODE")
+        Result.failure(IllegalStateException("Download aborted"))
+    }
+
+    private fun formatDmError(reason: Int): String = when (reason) {
+        DownloadManager.ERROR_CANNOT_RESUME -> "cannot resume"
+        DownloadManager.ERROR_DEVICE_NOT_FOUND -> "storage not found"
+        DownloadManager.ERROR_FILE_ALREADY_EXISTS -> "file exists"
+        DownloadManager.ERROR_FILE_ERROR -> "file I/O error"
+        DownloadManager.ERROR_HTTP_DATA_ERROR -> "network data error"
+        DownloadManager.ERROR_INSUFFICIENT_SPACE -> "insufficient space"
+        DownloadManager.ERROR_TOO_MANY_REDIRECTS -> "too many redirects"
+        DownloadManager.ERROR_UNHANDLED_HTTP_CODE -> "unhandled HTTP error"
+        in 400..599 -> "HTTP $reason"
+        else -> "code $reason"
     }
 
     /** Android 8+ 检查是否已授予“安装未知应用”权限 */
