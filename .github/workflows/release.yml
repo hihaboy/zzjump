@@ -36,10 +36,14 @@ jobs:
           KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
         run: |
           if [ -z "$KEYSTORE_B64" ]; then
-            echo "ERROR: Missing SIGNING_KEYSTORE_BASE64 secret. Please configure signing secrets in Repository Settings." >&2
+            echo "::error::SIGNING_KEYSTORE_BASE64 is empty. Check Repository secrets name." >&2
             exit 1
           fi
-          echo "$KEYSTORE_B64" | base64 --decode > "${RUNNER_TEMP}/zzjump-release.jks"
+          CLEAN_B64="$(printf '%s' "$KEYSTORE_B64" | sed 's/^SIGNING_KEYSTORE_BASE64=//' | tr -d '[:space:]')"
+          if ! printf '%s' "$CLEAN_B64" | base64 --decode > "${RUNNER_TEMP}/zzjump-release.jks"; then
+            echo "::error::Failed to base64-decode SIGNING_KEYSTORE_BASE64 (length=${#CLEAN_B64})." >&2
+            exit 1
+          fi
 
       - name: Run unit tests and build signed Release APK
         env:
