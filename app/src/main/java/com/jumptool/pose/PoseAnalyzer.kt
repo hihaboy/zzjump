@@ -121,7 +121,7 @@ class PoseAnalyzer(
                 }
 
                 val countSnapshot = counter.count
-                mainHandler.post {
+                dispatchMain {
                     onPose(result)
                     if (jumped) {
                         onJump(countSnapshot)
@@ -133,12 +133,20 @@ class PoseAnalyzer(
                 if (countingEnabled) {
                     counter.onMissedFrame(frameTimestampMs)
                 }
-                mainHandler.post { onPose(null) }
+                dispatchMain { onPose(null) }
             }
             .addOnCompleteListener {
                 busy.set(false)
                 imageProxy.close()
             }
+    }
+
+    private inline fun dispatchMain(crossinline block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post { block() }
+        }
     }
 
     fun close() {

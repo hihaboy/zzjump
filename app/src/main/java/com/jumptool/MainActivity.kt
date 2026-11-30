@@ -1,8 +1,11 @@
 package com.jumptool
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -10,11 +13,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
@@ -40,6 +47,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jumptool.camera.CameraBind
 import com.jumptool.counter.JumpCounterEngine
@@ -70,8 +79,11 @@ import com.jumptool.ui.workout.ONE_MINUTE_MS
 import com.jumptool.ui.workout.WorkoutMode
 import com.jumptool.ui.workout.WorkoutPhase
 import com.jumptool.ui.workout.WorkoutScreen
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : ComponentActivity() {
@@ -83,13 +95,17 @@ class MainActivity : ComponentActivity() {
         cameraPermissionGranted = granted
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+    private fun refreshCameraPermission() {
         cameraPermissionGranted = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.CAMERA,
         ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        refreshCameraPermission()
 
         val app = application as FlowStateApp
 
@@ -102,6 +118,12 @@ class MainActivity : ComponentActivity() {
                 },
             )
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 从系统设置页手动开启权限返回后立即刷新状态
+        refreshCameraPermission()
     }
 }
 
@@ -166,8 +188,9 @@ private fun FlowStateRoot(
     var durationMs by remember { mutableLongStateOf(0L) }
     var liveJumpsPerMin by remember { mutableIntStateOf(0) }
     var isRunning by remember { mutableStateOf(true) }
-    var isDetecting by remember { mutableStateOf(false) }
     var sessionStartedAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var sessionEndedAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var isSavingSession by remember { mutableStateOf(false) }
 
     // 训练阶段 + 计时/计数模式 + 倒计时 + 全身入镜校验
     var workoutPhase by remember { mutableStateOf(WorkoutPhase.Idle) }
@@ -203,6 +226,9 @@ private fun FlowStateRoot(
     var downloadProgress by remember { mutableFloatStateOf(0f) }
     var downloadDetail by remember { mutableStateOf("") }
     var downloadError by remember { mutableStateOf(false) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
+    var pendingInstallFile by remember { mutableStateOf<File?>(null) }
+    var needInstallPermissionHint by remember { mutableStateOf(false) }
 
     fun triggerUpdateCheck(manual: Boolean) {
         if (isCheckingUpdate) return
@@ -252,6 +278,24 @@ private fun FlowStateRoot(
         onDispose { tts.shutdown() }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                // 切后台或来电时自动中止倒计时/暂停训练，避免后台空走计时器
+                if (workoutPhase == WorkoutPhase.Countdown) {
+                    workoutPhase = WorkoutPhase.Idle
+                } else if (workoutPhase == WorkoutPhase.Running && isRunning) {
+                    isRunning = false
+                    liveJumpsPerMin = 0
+                    counter.onPause()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     fun finishSession(reason: FinishReason) {
         val finalJumps = counter.count
         val finalDuration = if (reason == FinishReason.TimeUp) ONE_MINUTE_MS else durationMs
@@ -260,6 +304,8 @@ private fun FlowStateRoot(
         resultDuration = finalDuration
         resultCalories = estimateCalories(finalDuration, settings.bodyWeightKg)
         resultSpeed = estimateAvgSpeed(finalJumps, finalDuration)
+        sessionEndedAt = System.currentTimeMillis()
+        isSavingSession = false
         isRunning = false
         liveJumpsPerMin = 0
         announced30s = false
@@ -302,9 +348,11 @@ private fun FlowStateRoot(
         }
     }
 
-    // 倒计时：进入 Countdown 后语音 3/2/1，期间引擎持续预校准基线；播报“开始”立即开启计数不丢首跳
-    LaunchedEffect(workoutPhase) {
-        if (workoutPhase == WorkoutPhase.Countdown) {
+    // 倒计时：绑定 route 与 tab，若中途离开训练页立即取消倒计时避免后台误启动
+    LaunchedEffect(workoutPhase, route, tab) {
+        if (workoutPhase == WorkoutPhase.Countdown &&
+            route == AppRoute.Main && tab == BottomTab.Workout
+        ) {
             jumpCount = 0
             durationMs = 0
             liveJumpsPerMin = 0
@@ -382,24 +430,30 @@ private fun FlowStateRoot(
                 calories = resultCalories,
                 avgSpeed = resultSpeed,
                 onSave = {
+                    if (isSavingSession) return@ResultScreen
+                    isSavingSession = true
                     scope.launch {
-                        repository.save(
-                            jumpCount = resultJumps,
-                            durationMs = resultDuration,
-                            calories = resultCalories,
-                            avgSpeed = resultSpeed,
-                            startedAt = sessionStartedAt,
-                            endedAt = System.currentTimeMillis(),
-                        )
-                        jumpCount = 0
-                        durationMs = 0
-                        counter.reset()
-                        tts.reset()
-                        isRunning = true
-                        workoutPhase = WorkoutPhase.Idle
-                        sessionStartedAt = System.currentTimeMillis()
-                        route = AppRoute.Main
-                        tab = BottomTab.History
+                        try {
+                            repository.save(
+                                jumpCount = resultJumps,
+                                durationMs = resultDuration,
+                                calories = resultCalories,
+                                avgSpeed = resultSpeed,
+                                startedAt = sessionStartedAt,
+                                endedAt = sessionEndedAt,
+                            )
+                            jumpCount = 0
+                            durationMs = 0
+                            counter.reset()
+                            tts.reset()
+                            isRunning = true
+                            workoutPhase = WorkoutPhase.Idle
+                            sessionStartedAt = System.currentTimeMillis()
+                            route = AppRoute.Main
+                            tab = BottomTab.History
+                        } finally {
+                            isSavingSession = false
+                        }
                     }
                 },
                 onDone = {
@@ -420,7 +474,22 @@ private fun FlowStateRoot(
             Scaffold(
                 containerColor = LocalFlowColors.current.background,
                 bottomBar = {
-                    FlowBottomBar(selected = tab, onSelect = { tab = it })
+                    FlowBottomBar(
+                        selected = tab,
+                        onSelect = { nextTab ->
+                            if (tab == BottomTab.Workout && nextTab != BottomTab.Workout) {
+                                // 离开训练页时自动取消倒计时或暂停训练，防止后台状态失步
+                                if (workoutPhase == WorkoutPhase.Countdown) {
+                                    workoutPhase = WorkoutPhase.Idle
+                                } else if (workoutPhase == WorkoutPhase.Running && isRunning) {
+                                    isRunning = false
+                                    liveJumpsPerMin = 0
+                                    counter.onPause()
+                                }
+                            }
+                            tab = nextTab
+                        },
+                    )
                 },
             ) { padding ->
                 Box(modifier = Modifier.padding(padding)) {
@@ -439,6 +508,7 @@ private fun FlowStateRoot(
                                 },
                                 countdownValue = countdownValue,
                                 fullBodyInFrame = fullBodyInFrame,
+                                cameraGranted = cameraGranted,
                                 framingStatus = framingStatus,
                                 isRunningActive = isRunning,
                                 onSelectMode = { m ->
@@ -456,14 +526,28 @@ private fun FlowStateRoot(
                                     prefs.edit().putInt("target_count", clamped).apply()
                                 },
                                 onStart = {
-                                    if (fullBodyInFrame) {
+                                    if (cameraGranted && fullBodyInFrame) {
                                         workoutPhase = WorkoutPhase.Countdown
                                     }
                                 },
+                                onRequestCamera = onRequestCamera,
+                                onOpenSettings = {
+                                    val intent = Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:${context.packageName}"),
+                                    ).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    runCatching { context.startActivity(intent) }
+                                },
                                 onTogglePause = {
-                                    isRunning = !isRunning
-                                    counter.onPause()
-                                    if (!isRunning) liveJumpsPerMin = 0
+                                    val nextRunning = !isRunning
+                                    isRunning = nextRunning
+                                    if (!nextRunning) {
+                                        // 仅在进入暂停时清理空中态；暂停期持续预校准，继续时保留已校准基线
+                                        counter.onPause()
+                                        liveJumpsPerMin = 0
+                                    }
                                 },
                                 onReset = {
                                     jumpCount = 0
@@ -480,6 +564,7 @@ private fun FlowStateRoot(
                                 onStop = { finishSession(FinishReason.Manual) },
                                 onSwitchCamera = {
                                     counter.onPause()
+                                    framingStatus = FramingStatus.NO_PERSON
                                     val next = settings.copy(useFrontCamera = !settings.useFrontCamera)
                                     settings = next
                                     persistSettings(next)
@@ -505,7 +590,6 @@ private fun FlowStateRoot(
                                                     tts.onCount(c)
                                                 }
                                             },
-                                            onDetecting = { detecting -> isDetecting = detecting },
                                             onFraming = { status -> framingStatus = status },
                                             onLiveSpeed = { speed -> liveJumpsPerMin = speed },
                                         )
@@ -556,7 +640,7 @@ private fun FlowStateRoot(
         }
         }
 
-        // 在线更新弹窗（发现新版本时展示，支持应用内进度条下载安装 + 浏览器兜底）
+        // 在线更新弹窗（发现新版本时展示，支持滚动说明、可取消下载、未知来源权限引导与浏览器兜底）
         val update = availableUpdate
         if (showUpdateDialog && update != null) {
             val s = LocalAppStrings.current
@@ -568,7 +652,10 @@ private fun FlowStateRoot(
             }
             AlertDialog(
                 onDismissRequest = {
-                    if (!isDownloadingUpdate) showUpdateDialog = false
+                    if (!isDownloadingUpdate) {
+                        showUpdateDialog = false
+                        needInstallPermissionHint = false
+                    }
                 },
                 containerColor = c.surfaceContainer,
                 titleContentColor = c.onSurface,
@@ -582,11 +669,18 @@ private fun FlowStateRoot(
                 },
                 text = {
                     Column {
-                        Text(
-                            text = update.notes.ifBlank { s.updateDefaultNotes },
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            Text(
+                                text = update.notes.ifBlank { s.updateDefaultNotes },
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                            )
+                        }
                         if (isDownloadingUpdate) {
                             Spacer(modifier = Modifier.height(16.dp))
                             Text(
@@ -602,6 +696,14 @@ private fun FlowStateRoot(
                                 color = c.accentText,
                                 trackColor = c.surfaceContainerHigh,
                             )
+                        } else if (needInstallPermissionHint) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = s.updateNeedInstallPerm,
+                                color = c.accentText,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                            )
                         } else if (downloadError) {
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(
@@ -613,53 +715,96 @@ private fun FlowStateRoot(
                     }
                 },
                 confirmButton = {
+                    val readyFile = pendingInstallFile?.takeIf { it.exists() }
                     TextButton(
                         enabled = !isDownloadingUpdate,
                         onClick = {
+                            // 若已下载完成（如刚从未知来源授权页返回），直接尝试安装免重复下载
+                            if (readyFile != null) {
+                                if (!UpdateChecker.canInstallApk(context)) {
+                                    needInstallPermissionHint = true
+                                    UpdateChecker.openUnknownSourcesSettings(context)
+                                } else {
+                                    needInstallPermissionHint = false
+                                    showUpdateDialog = false
+                                    if (!UpdateChecker.installApk(context, readyFile)) {
+                                        UpdateChecker.openInBrowser(context, update.releaseUrl)
+                                    }
+                                }
+                                return@TextButton
+                            }
                             val apkUrl = update.apkUrl
                             if (apkUrl.isNullOrBlank()) {
                                 UpdateChecker.openInBrowser(context, update.releaseUrl)
                                 showUpdateDialog = false
                                 return@TextButton
                             }
-                            scope.launch {
+                            downloadJob = scope.launch {
                                 isDownloadingUpdate = true
                                 downloadError = false
+                                needInstallPermissionHint = false
                                 downloadProgress = 0f
                                 downloadDetail = s.updateDownloading
-                                val res = UpdateChecker.downloadApk(
-                                    context = context,
-                                    url = apkUrl,
-                                    fileName = update.apkName,
-                                ) { done, total ->
-                                    val mbDone = done / (1024f * 1024f)
-                                    if (total > 0L) {
-                                        val pct = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                                        val mbTotal = total / (1024f * 1024f)
-                                        downloadProgress = pct
-                                        downloadDetail = "${(pct * 100).toInt()}% · %.1f / %.1f MB".format(mbDone, mbTotal)
-                                    } else {
-                                        downloadDetail = "%.1f MB".format(mbDone)
+                                try {
+                                    val res = UpdateChecker.downloadApk(
+                                        context = context,
+                                        url = apkUrl,
+                                        fileName = update.apkName,
+                                    ) { done, total ->
+                                        val mbDone = done / (1024f * 1024f)
+                                        if (total > 0L) {
+                                            val pct = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                            val mbTotal = total / (1024f * 1024f)
+                                            downloadProgress = pct
+                                            downloadDetail = "${(pct * 100).toInt()}% · %.1f / %.1f MB".format(mbDone, mbTotal)
+                                        } else {
+                                            downloadDetail = "%.1f MB".format(mbDone)
+                                        }
                                     }
-                                }
-                                isDownloadingUpdate = false
-                                res.onSuccess { file ->
-                                    showUpdateDialog = false
-                                    if (!UpdateChecker.installApk(context, file)) {
-                                        UpdateChecker.openInBrowser(context, update.releaseUrl)
+                                    res.onSuccess { file ->
+                                        pendingInstallFile = file
+                                        if (!UpdateChecker.canInstallApk(context)) {
+                                            needInstallPermissionHint = true
+                                            UpdateChecker.openUnknownSourcesSettings(context)
+                                        } else {
+                                            showUpdateDialog = false
+                                            if (!UpdateChecker.installApk(context, file)) {
+                                                UpdateChecker.openInBrowser(context, update.releaseUrl)
+                                            }
+                                        }
+                                    }.onFailure {
+                                        downloadError = true
                                     }
-                                }.onFailure {
-                                    downloadError = true
+                                } catch (_: CancellationException) {
+                                    downloadDetail = ""
+                                    downloadProgress = 0f
+                                } finally {
+                                    isDownloadingUpdate = false
+                                    downloadJob = null
                                 }
                             }
                         },
                     ) {
-                        Text(s.updateDownloadNow, color = c.accentText, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (readyFile != null) s.updateInstallNow else s.updateDownloadNow,
+                            color = c.accentText,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 },
                 dismissButton = {
-                    if (!isDownloadingUpdate) {
-                        androidx.compose.foundation.layout.Row {
+                    if (isDownloadingUpdate) {
+                        TextButton(
+                            onClick = {
+                                downloadJob?.cancel()
+                                downloadJob = null
+                                isDownloadingUpdate = false
+                            },
+                        ) {
+                            Text(s.updateCancel, color = c.onSurfaceVariant)
+                        }
+                    } else {
+                        Row {
                             TextButton(
                                 onClick = {
                                     UpdateChecker.openInBrowser(context, update.apkUrl ?: update.releaseUrl)
@@ -668,7 +813,12 @@ private fun FlowStateRoot(
                             ) {
                                 Text(s.updateOpenBrowser, color = c.onSurfaceVariant)
                             }
-                            TextButton(onClick = { showUpdateDialog = false }) {
+                            TextButton(
+                                onClick = {
+                                    showUpdateDialog = false
+                                    needInstallPermissionHint = false
+                                },
+                            ) {
                                 Text(s.updateLater, color = c.onSurfaceMuted)
                             }
                         }
@@ -689,7 +839,6 @@ private fun CameraWithPose(
     strictRopeCheck: Boolean,
     filterDoubleBounce: Boolean,
     onJump: (Int) -> Unit,
-    onDetecting: (Boolean) -> Unit,
     onFraming: (FramingStatus) -> Unit,
     onLiveSpeed: (Int) -> Unit,
 ) {
@@ -705,12 +854,10 @@ private fun CameraWithPose(
     }
 
     val jumpCb = remember { AtomicReference(onJump) }
-    val detectCb = remember { AtomicReference(onDetecting) }
     val framingCb = remember { AtomicReference(onFraming) }
     val speedCb = remember { AtomicReference(onLiveSpeed) }
     val countingRef = remember { AtomicReference(countingEnabled) }
     jumpCb.set(onJump)
-    detectCb.set(onDetecting)
     framingCb.set(onFraming)
     speedCb.set(onLiveSpeed)
     countingRef.set(countingEnabled)
@@ -719,7 +866,6 @@ private fun CameraWithPose(
         PoseAnalyzer(
             counter = counter,
             onPose = { result ->
-                detectCb.get().invoke(result != null && counter.isTracking)
                 framingCb.get().invoke(result?.framingStatus ?: FramingStatus.NO_PERSON)
                 speedCb.get().invoke(if (countingRef.get()) counter.currentJumpsPerMin() else 0)
             },
@@ -751,6 +897,9 @@ private fun CameraWithPose(
 
     DisposableEffect(Unit) {
         onDispose {
+            counter.onPause()
+            framingCb.get().invoke(FramingStatus.NO_PERSON)
+            speedCb.get().invoke(0)
             cameraBind.shutdown()
             analyzer.close()
         }

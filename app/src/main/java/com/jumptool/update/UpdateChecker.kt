@@ -3,15 +3,20 @@ package com.jumptool.update
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.coroutines.coroutineContext
 
 data class ReleaseUpdate(
     val tagName: String,
@@ -57,10 +62,9 @@ object UpdateChecker {
         val cleaned = raw.trim().removePrefix("v").removePrefix("V")
         if (cleaned.isEmpty()) return emptyList()
         val mainPart = cleaned.substringBefore('-').substringBefore('+')
-        val parts = mainPart.split('.').mapNotNull { seg ->
+        return mainPart.split('.').mapNotNull { seg ->
             seg.takeWhile { it.isDigit() }.toIntOrNull()
         }
-        return parts
     }
 
     suspend fun checkLatestRelease(currentVersion: String): UpdateCheckResult = withContext(Dispatchers.IO) {
@@ -118,6 +122,8 @@ object UpdateChecker {
                     apkSizeBytes = apkSize,
                 ),
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "checkLatestRelease failed", e)
             UpdateCheckResult.Error(e.message ?: "network error")
@@ -127,7 +133,7 @@ object UpdateChecker {
     }
 
     /**
-     * 流式下载 APK 到应用私有缓存目录（无需额外存储权限），并实时上报下载进度
+     * 流式下载 APK 到应用私有缓存目录（下载前清理旧包，支持协程取消，进度回调切回主线程）
      */
     suspend fun downloadApk(
         context: Context,
@@ -136,6 +142,11 @@ object UpdateChecker {
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+        // 清理历史下载残留，避免多版本 ~100MB APK 堆积
+        dir.listFiles()?.forEach { old ->
+            runCatching { old.delete() }
+        }
+
         val safeName = fileName.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifBlank { "zzjump-update.apk" }
         val targetFile = File(dir, safeName)
         val partFile = File(dir, "$safeName.part")
@@ -143,9 +154,9 @@ object UpdateChecker {
         var currentUrl = url
         var conn: HttpURLConnection? = null
         try {
-            // 手动处理跨协议/跨域 30x 重定向（GitHub Releases 会跳转到 objects.githubusercontent.com）
             var redirects = 0
             while (redirects < 6) {
+                coroutineContext.ensureActive()
                 conn?.disconnect()
                 conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = false
@@ -176,6 +187,7 @@ object UpdateChecker {
                 FileOutputStream(partFile).use { output ->
                     val buf = ByteArray(16 * 1024)
                     while (true) {
+                        coroutineContext.ensureActive()
                         val read = input.read(buf)
                         if (read <= 0) break
                         output.write(buf, 0, read)
@@ -183,13 +195,19 @@ object UpdateChecker {
                         val now = System.currentTimeMillis()
                         if (now - lastEmit >= 120L) {
                             lastEmit = now
-                            onProgress(downloaded, total)
+                            val snapDone = downloaded
+                            withContext(Dispatchers.Main) {
+                                onProgress(snapDone, total)
+                            }
                         }
                     }
                     output.flush()
                 }
             }
-            onProgress(downloaded, total)
+            val finalDone = downloaded
+            withContext(Dispatchers.Main) {
+                onProgress(finalDone, total)
+            }
 
             if (targetFile.exists()) targetFile.delete()
             if (!partFile.renameTo(targetFile)) {
@@ -197,12 +215,40 @@ object UpdateChecker {
                 partFile.delete()
             }
             Result.success(targetFile)
+        } catch (e: CancellationException) {
+            partFile.delete()
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "downloadApk failed", e)
             partFile.delete()
             Result.failure(e)
         } finally {
             conn?.disconnect()
+        }
+    }
+
+    /** Android 8+ 检查是否已授予“安装未知应用”权限 */
+    fun canInstallApk(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    /** 跳转到本应用的“安装未知应用”系统授权页 */
+    fun openUnknownSourcesSettings(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        try {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}"),
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (e: Exception) {
+            Log.e(TAG, "openUnknownSourcesSettings failed", e)
         }
     }
 

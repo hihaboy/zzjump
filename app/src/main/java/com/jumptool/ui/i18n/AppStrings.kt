@@ -120,6 +120,12 @@ data class AppStrings(
     val updateDownloading: String,
     val updateDownloadFailed: String,
     val updateDefaultNotes: String,
+    val updateCancel: String,
+    val updateInstallNow: String,
+    val updateNeedInstallPerm: String,
+    val cameraPermDeniedHint: String,
+    val cameraPermRequestBtn: String,
+    val openSystemSettings: String,
 ) {
     fun formatPace(jpm: Int): String = if (language == AppLanguage.EN) "$jpm /min" else "$jpm 次/分"
     fun formatRemainingReps(n: Int): String = if (language == AppLanguage.EN) "$n" else "${n}个"
@@ -241,6 +247,12 @@ val ZhStrings = AppStrings(
     updateDownloading = "正在下载安装包…",
     updateDownloadFailed = "下载失败，可改用浏览器下载",
     updateDefaultNotes = "包含体验优化与问题修复，建议升级到最新版本。",
+    updateCancel = "取消",
+    updateInstallNow = "立即安装",
+    updateNeedInstallPerm = "请先在系统设置中允许“安装未知应用”，返回后点“立即安装”。",
+    cameraPermDeniedHint = "需要相机权限才能识别跳绳动作",
+    cameraPermRequestBtn = "授予相机权限",
+    openSystemSettings = "打开系统设置",
 )
 
 val EnStrings = AppStrings(
@@ -338,6 +350,12 @@ val EnStrings = AppStrings(
     updateDownloading = "Downloading APK…",
     updateDownloadFailed = "Download failed. Try opening in browser",
     updateDefaultNotes = "Includes improvements and bug fixes.",
+    updateCancel = "Cancel",
+    updateInstallNow = "Install Now",
+    updateNeedInstallPerm = "Please allow installing unknown apps in Settings, then return and tap Install Now.",
+    cameraPermDeniedHint = "Camera permission is required for jump detection",
+    cameraPermRequestBtn = "Grant Camera Permission",
+    openSystemSettings = "Open Settings",
 )
 
 fun stringsFor(language: AppLanguage): AppStrings {

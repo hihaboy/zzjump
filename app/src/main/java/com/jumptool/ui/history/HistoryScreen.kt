@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -160,7 +161,9 @@ fun HistoryScreen(
 private fun SessionRow(session: SessionEntity) {
     val s = LocalAppStrings.current
     val c = LocalFlowColors.current
-    val dateFmt = SimpleDateFormat("MM/dd HH:mm", Locale.getDefault())
+    val dateText = remember(session.startedAt) {
+        SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(Date(session.startedAt))
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -172,7 +175,7 @@ private fun SessionRow(session: SessionEntity) {
     ) {
         Column {
             Text(
-                dateFmt.format(Date(session.startedAt)),
+                dateText,
                 color = c.onSurfaceVariant,
                 fontFamily = FontSpaceGrotesk,
                 fontSize = 12.sp,

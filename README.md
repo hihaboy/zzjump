@@ -1,4 +1,4 @@
-# zzjump · zz跳绳 (v1.0.1)
+# zzjump · zz跳绳 (v1.0.2)
 
 [中文](#中文) | [English](#english)
 
@@ -10,7 +10,7 @@
 
 ### 下载安装
 
-前往 [GitHub Releases](https://github.com/hihaboy/zzjump/releases) 下载最新版本安装包（如 `zzjump v1.0.1.apk`），在安卓手机上直接安装即可。
+前往 [GitHub Releases](https://github.com/hihaboy/zzjump/releases) 下载最新版本安装包（如 `zzjump v1.0.2.apk`），在安卓手机上直接安装即可。
 
 ### 核心功能
 
@@ -40,10 +40,10 @@
 .\gradlew.bat testDebugUnitTest assembleDebug
 
 # 输出产物（版本号自动联动 app/build.gradle.kts 中的 versionName）
-# app\build\outputs\apk\debug\zzjump v1.0.1.apk
+# app\build\outputs\apk\debug\zzjump v1.0.2.apk
 
 # 安装到已连接真机
-adb install -r "app\build\outputs\apk\debug\zzjump v1.0.1.apk"
+adb install -r "app\build\outputs\apk\debug\zzjump v1.0.2.apk"
 ```
 
 ---
@@ -54,7 +54,7 @@ An offline Android AI jump-rope counter powered by CameraX and ML Kit Accurate P
 
 ### Download
 
-Download the latest APK from [GitHub Releases](https://github.com/hihaboy/zzjump/releases) (e.g. `zzjump v1.0.1.apk`) and install it directly on your Android device.
+Download the latest APK from [GitHub Releases](https://github.com/hihaboy/zzjump/releases) (e.g. `zzjump v1.0.2.apk`) and install it directly on your Android device.
 
 ### Key Features
 
@@ -84,7 +84,7 @@ Requirements: JDK 17+, Android SDK (`compileSdk = 35`, `minSdk = 24`).
 ./gradlew testDebugUnitTest assembleDebug
 
 # Output APK (automatically matches versionName in app/build.gradle.kts)
-# app/build/outputs/apk/debug/zzjump v1.0.1.apk
+# app/build/outputs/apk/debug/zzjump v1.0.2.apk
 ```
 
 ### Project Structure

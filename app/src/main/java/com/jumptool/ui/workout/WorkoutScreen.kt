@@ -86,10 +86,13 @@ fun WorkoutScreen(
     jumpsPerMin: Int,
     countdownValue: Int,
     fullBodyInFrame: Boolean,
+    cameraGranted: Boolean = true,
     framingStatus: FramingStatus = if (fullBodyInFrame) FramingStatus.READY else FramingStatus.NO_PERSON,
     onSelectMode: (WorkoutMode) -> Unit,
     onTargetCountChange: (Int) -> Unit,
     onStart: () -> Unit,
+    onRequestCamera: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     onTogglePause: () -> Unit,
     onReset: () -> Unit,
     onStop: () -> Unit,
@@ -107,8 +110,8 @@ fun WorkoutScreen(
         // 1) 摄像头铺满全屏
         cameraSlot()
 
-        // 1.5) 准备阶段站位参考框（模仿天天跳绳全身引导框）
-        if (phase == WorkoutPhase.Idle) {
+        // 1.5) 准备阶段站位参考框（仅已获相机权限时显示）
+        if (phase == WorkoutPhase.Idle && cameraGranted) {
             StandingGuideFrame(
                 ready = fullBodyInFrame,
                 modifier = Modifier.fillMaxSize(),
@@ -187,8 +190,52 @@ fun WorkoutScreen(
             CountdownOverlay(value = countdownValue, goText = s.countdownGo)
         }
 
-        // 5) 未全身入镜提示（仅 Idle）
-        if (phase == WorkoutPhase.Idle && !fullBodyInFrame) {
+        // 5) 未授权相机时展示引导授权卡；已授权但未全身入镜时展示站位提示
+        if (!cameraGranted) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 32.dp)
+                    .background(Color(0xDD0C0F0F), RoundedCornerShape(14.dp))
+                    .border(1.dp, ElectricLime.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 24.dp, vertical = 20.dp),
+            ) {
+                Text(
+                    text = s.cameraPermDeniedHint,
+                    color = OnSurface,
+                    fontFamily = FontSpaceGrotesk,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                    textAlign = TextAlign.Center,
+                )
+                GlassButton(
+                    text = s.cameraPermRequestBtn,
+                    enabled = true,
+                    onClick = onRequestCamera,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0x66222626), RoundedCornerShape(10.dp))
+                        .border(1.dp, OnSurfaceVariant.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                        .clickable(onClick = onOpenSettings)
+                        .padding(vertical = 10.dp),
+                ) {
+                    Text(
+                        text = s.openSystemSettings,
+                        color = OnSurface,
+                        fontFamily = FontSpaceGrotesk,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+        } else if (phase == WorkoutPhase.Idle && !fullBodyInFrame) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
