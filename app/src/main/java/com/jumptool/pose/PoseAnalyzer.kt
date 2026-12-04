@@ -152,8 +152,8 @@ class PoseAnalyzer(
     fun close() {
         try {
             detector.close()
-        } catch (_: Exception) {
-            // ignore
+        } catch (e: Exception) {
+            Log.d(TAG, "detector close failed", e)
         }
     }
 
@@ -187,11 +187,6 @@ class PoseAnalyzer(
                 return PointF(x, y, lm.inFrameLikelihood)
             }
 
-            val all = pose.allPoseLandmarks.map { lm ->
-                val p = pt(lm)
-                LandmarkPoint(lm.landmarkType, p.x, p.y, p.c)
-            }
-
             val leftHip = pt(lh)
             val rightHip = pt(rh)
             val leftShoulder = pt(ls)
@@ -204,7 +199,6 @@ class PoseAnalyzer(
             val framingStatus = evaluateFraming(pose, imageWidth, imageHeight, mirror)
 
             return PoseResult(
-                landmarks = all,
                 leftHip = leftHip,
                 rightHip = rightHip,
                 leftShoulder = leftShoulder,
@@ -295,15 +289,7 @@ class PoseAnalyzer(
 
 data class PointF(val x: Float, val y: Float, val c: Float = 1f)
 
-data class LandmarkPoint(
-    val type: Int,
-    val x: Float,
-    val y: Float,
-    val confidence: Float,
-)
-
 data class PoseResult(
-    val landmarks: List<LandmarkPoint>,
     val leftHip: PointF,
     val rightHip: PointF,
     val leftShoulder: PointF,

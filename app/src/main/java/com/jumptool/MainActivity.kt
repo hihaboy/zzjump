@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -209,6 +210,8 @@ private fun FlowStateRoot(
     var countdownValue by remember { mutableIntStateOf(3) }
     var framingStatus by remember { mutableStateOf(FramingStatus.NO_PERSON) }
     val fullBodyInFrame = framingStatus == FramingStatus.READY
+    var cameraError by remember { mutableStateOf(false) }
+    var cameraBindAttempt by remember { mutableIntStateOf(0) }
     var announced30s by remember { mutableStateOf(false) }
     var announced50s by remember { mutableStateOf(false) }
 
@@ -223,6 +226,7 @@ private fun FlowStateRoot(
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateStatusText by remember { mutableStateOf<String?>(null) }
     var isDownloadingUpdate by remember { mutableStateOf(false) }
+    var isDownloadPaused by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableFloatStateOf(0f) }
     var downloadDetail by remember { mutableStateOf("") }
     var downloadErrorMsg by remember { mutableStateOf<String?>(null) }
@@ -297,6 +301,8 @@ private fun FlowStateRoot(
     }
 
     fun finishSession(reason: FinishReason) {
+        // 幂等守卫：防止定时器到点、计数达标与手动结束在临界时刻并发触发两次结算
+        if (route == AppRoute.Result || workoutPhase == WorkoutPhase.Idle) return
         val finalJumps = counter.count
         val finalDuration = if (reason == FinishReason.TimeUp) ONE_MINUTE_MS else durationMs
         jumpCount = finalJumps
@@ -424,6 +430,18 @@ private fun FlowStateRoot(
             }
 
         AppRoute.Result -> {
+            val exitResultToWorkout = {
+                jumpCount = 0
+                durationMs = 0
+                counter.reset()
+                tts.reset()
+                isRunning = true
+                workoutPhase = WorkoutPhase.Idle
+                sessionStartedAt = System.currentTimeMillis()
+                route = AppRoute.Main
+                tab = BottomTab.Workout
+            }
+            BackHandler(onBack = exitResultToWorkout)
             ResultScreen(
                 jumpCount = resultJumps,
                 durationMs = resultDuration,
@@ -456,17 +474,7 @@ private fun FlowStateRoot(
                         }
                     }
                 },
-                onDone = {
-                    jumpCount = 0
-                    durationMs = 0
-                    counter.reset()
-                    tts.reset()
-                    isRunning = true
-                    workoutPhase = WorkoutPhase.Idle
-                    sessionStartedAt = System.currentTimeMillis()
-                    route = AppRoute.Main
-                    tab = BottomTab.Workout
-                },
+                onDone = exitResultToWorkout,
             )
         }
 
@@ -509,6 +517,7 @@ private fun FlowStateRoot(
                                 countdownValue = countdownValue,
                                 fullBodyInFrame = fullBodyInFrame,
                                 cameraGranted = cameraGranted,
+                                cameraError = cameraError,
                                 framingStatus = framingStatus,
                                 isRunningActive = isRunning,
                                 onSelectMode = { m ->
@@ -526,11 +535,15 @@ private fun FlowStateRoot(
                                     prefs.edit().putInt("target_count", clamped).apply()
                                 },
                                 onStart = {
-                                    if (cameraGranted && fullBodyInFrame) {
+                                    if (cameraGranted && !cameraError && fullBodyInFrame) {
                                         workoutPhase = WorkoutPhase.Countdown
                                     }
                                 },
                                 onRequestCamera = onRequestCamera,
+                                onRetryCamera = {
+                                    cameraError = false
+                                    cameraBindAttempt += 1
+                                },
                                 onOpenSettings = {
                                     val intent = Intent(
                                         Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -573,6 +586,7 @@ private fun FlowStateRoot(
                                     if (cameraGranted) {
                                         CameraWithPose(
                                             useFront = settings.useFrontCamera,
+                                            bindAttempt = cameraBindAttempt,
                                             counter = counter,
                                             countingEnabled = workoutPhase == WorkoutPhase.Running && isRunning,
                                             sensitivity = settings.sensitivity,
@@ -592,6 +606,7 @@ private fun FlowStateRoot(
                                             },
                                             onFraming = { status -> framingStatus = status },
                                             onLiveSpeed = { speed -> liveJumpsPerMin = speed },
+                                            onBindResult = { err -> cameraError = err != null },
                                         )
                                     }
                                 },
@@ -684,7 +699,11 @@ private fun FlowStateRoot(
                         if (isDownloadingUpdate) {
                             Spacer(modifier = Modifier.height(16.dp))
                             Text(
-                                text = if (downloadDetail.isNotBlank()) downloadDetail else s.updateDownloading,
+                                text = when {
+                                    isDownloadPaused -> s.updateDownloadPaused
+                                    downloadDetail.isNotBlank() -> downloadDetail
+                                    else -> s.updateDownloading
+                                },
                                 color = c.accentText,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -741,6 +760,7 @@ private fun FlowStateRoot(
                             }
                             downloadJob = scope.launch {
                                 isDownloadingUpdate = true
+                                isDownloadPaused = false
                                 downloadErrorMsg = null
                                 needInstallPermissionHint = false
                                 downloadProgress = 0f
@@ -750,6 +770,8 @@ private fun FlowStateRoot(
                                         context = context,
                                         url = apkUrl,
                                         fileName = update.apkName,
+                                        expectedSizeBytes = update.apkSizeBytes,
+                                        onPausedChange = { paused -> isDownloadPaused = paused },
                                     ) { done, total ->
                                         val mbDone = done / (1024f * 1024f)
                                         if (total > 0L) {
@@ -780,6 +802,7 @@ private fun FlowStateRoot(
                                     downloadProgress = 0f
                                 } finally {
                                     isDownloadingUpdate = false
+                                    isDownloadPaused = false
                                     downloadJob = null
                                 }
                             }
@@ -833,6 +856,7 @@ private fun FlowStateRoot(
 @Composable
 private fun CameraWithPose(
     useFront: Boolean,
+    bindAttempt: Int,
     counter: JumpCounterEngine,
     countingEnabled: Boolean,
     sensitivity: Float,
@@ -841,6 +865,7 @@ private fun CameraWithPose(
     onJump: (Int) -> Unit,
     onFraming: (FramingStatus) -> Unit,
     onLiveSpeed: (Int) -> Unit,
+    onBindResult: (Throwable?) -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -857,10 +882,12 @@ private fun CameraWithPose(
     val framingCb = remember { AtomicReference(onFraming) }
     val speedCb = remember { AtomicReference(onLiveSpeed) }
     val countingRef = remember { AtomicReference(countingEnabled) }
+    val bindResultCb = remember { AtomicReference(onBindResult) }
     jumpCb.set(onJump)
     framingCb.set(onFraming)
     speedCb.set(onLiveSpeed)
     countingRef.set(countingEnabled)
+    bindResultCb.set(onBindResult)
 
     val analyzer = remember {
         PoseAnalyzer(
@@ -886,10 +913,12 @@ private fun CameraWithPose(
         analyzer.countingEnabled = countingEnabled
     }
 
-    DisposableEffect(useFront, lifecycleOwner) {
+    DisposableEffect(useFront, lifecycleOwner, bindAttempt) {
         analyzer.isFrontCamera = useFront
         analyzer.countingEnabled = countingEnabled
-        cameraBind.bind(lifecycleOwner, previewView, useFront, analyzer)
+        cameraBind.bind(lifecycleOwner, previewView, useFront, analyzer) { err ->
+            bindResultCb.get().invoke(err)
+        }
         onDispose {
             cameraBind.unbind()
         }

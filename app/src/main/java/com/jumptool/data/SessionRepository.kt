@@ -50,21 +50,27 @@ class SessionRepository(private val dao: SessionDao) {
         } else {
             arrayOf("日", "一", "二", "三", "四", "五", "六")
         }
-        val result = mutableListOf<Pair<String, Int>>()
-        val dayCal = Calendar.getInstance()
-        dayCal.timeInMillis = since
-        repeat(7) {
-            val dayStart = dayCal.timeInMillis
-            dayCal.add(Calendar.DAY_OF_YEAR, 1)
-            val dayEnd = dayCal.timeInMillis
-            val sum = sessions
-                .filter { it.startedAt in dayStart until dayEnd }
-                .sumOf { it.jumpCount }
-            val label = dayLabels[Calendar.getInstance().apply { timeInMillis = dayStart }
-                .get(Calendar.DAY_OF_WEEK) - 1]
-            result += label to sum
+        val dayStarts = LongArray(8)
+        val labels = Array(7) { "" }
+        for (i in 0 until 7) {
+            dayStarts[i] = cal.timeInMillis
+            labels[i] = dayLabels[cal.get(Calendar.DAY_OF_WEEK) - 1]
+            cal.add(Calendar.DAY_OF_YEAR, 1)
         }
-        return result
+        dayStarts[7] = cal.timeInMillis
+
+        val buckets = IntArray(7)
+        for (session in sessions) {
+            val ts = session.startedAt
+            if (ts < dayStarts[0] || ts >= dayStarts[7]) continue
+            for (i in 0 until 7) {
+                if (ts < dayStarts[i + 1]) {
+                    buckets[i] += session.jumpCount
+                    break
+                }
+            }
+        }
+        return List(7) { i -> labels[i] to buckets[i] }
     }
 }
 

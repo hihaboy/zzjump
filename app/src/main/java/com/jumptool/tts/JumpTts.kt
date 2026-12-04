@@ -86,8 +86,8 @@ class JumpTts(
         try {
             engine.setSpeechRate(1.0f)
             engine.setPitch(1.0f)
-        } catch (_: Exception) {
-            // ignore
+        } catch (e: Exception) {
+            Log.w(TAG, "setSpeechRate/setPitch failed", e)
         }
 
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -289,14 +289,14 @@ class JumpTts(
         try {
             tts?.stop()
             tts?.shutdown()
-        } catch (_: Exception) {
-            // ignore
+        } catch (e: Exception) {
+            Log.d(TAG, "tts shutdown failed", e)
         }
         tts = null
         try {
             tone?.release()
-        } catch (_: Exception) {
-            // ignore
+        } catch (e: Exception) {
+            Log.d(TAG, "tone release failed", e)
         }
         tone = null
     }

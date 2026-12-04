@@ -15,8 +15,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import kotlin.coroutines.coroutineContext
 
@@ -43,6 +45,44 @@ object UpdateChecker {
     private const val TAG = "UpdateChecker"
     private const val LATEST_RELEASE_API = "https://api.github.com/repos/hihaboy/zzjump/releases/latest"
     const val RELEASES_PAGE_URL = "https://github.com/hihaboy/zzjump/releases"
+    private const val MAX_API_RESPONSE_BYTES = 512 * 1024
+    private const val STALL_TIMEOUT_MS = 45_000L
+
+    private val TRUSTED_HOSTS = setOf(
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com",
+    )
+
+    /**
+     * 仅放行 HTTPS 且命中 GitHub Releases 官方域名的链接，防止开放重定向或恶意 Scheme 跳转
+     */
+    fun isTrustedUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        return try {
+            val uri = URI(rawUrl.trim())
+            val scheme = uri.scheme?.lowercase() ?: return false
+            val host = uri.host?.lowercase() ?: return false
+            scheme == "https" && host in TRUSTED_HOSTS
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    internal fun sanitizeApkFileName(rawName: String): String {
+        val cleaned = rawName.trim()
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .replace(Regex("\\.{2,}"), "_")
+            .trimStart('.', '_')
+            .ifBlank { "zzjump-update" }
+        return if (cleaned.endsWith(".apk", ignoreCase = true)) cleaned else "$cleaned.apk"
+    }
+
+    internal fun isDownloadedFileValid(actualBytes: Long, expectedBytes: Long): Boolean {
+        if (actualBytes <= 0L) return false
+        return expectedBytes <= 0L || actualBytes == expectedBytes
+    }
 
     /**
      * 比较远端版本是否高于当前版本（支持 v1.0.2 / 1.0.2 / 1.1.0-beta 等格式）
@@ -83,18 +123,22 @@ object UpdateChecker {
             if (code == 404) {
                 return@withContext UpdateCheckResult.UpToDate
             }
+            if (code == 403) {
+                return@withContext UpdateCheckResult.Error("HTTP 403 (rate limited)")
+            }
             if (code !in 200..299) {
                 return@withContext UpdateCheckResult.Error("HTTP $code")
             }
 
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val body = readLimitedUtf8(conn.inputStream, MAX_API_RESPONSE_BYTES)
             val json = JSONObject(body)
             val tagName = json.optString("tag_name", "").trim()
             if (tagName.isEmpty() || !isNewerVersion(tagName, currentVersion)) {
                 return@withContext UpdateCheckResult.UpToDate
             }
 
-            val releaseUrl = json.optString("html_url", RELEASES_PAGE_URL).ifBlank { RELEASES_PAGE_URL }
+            val rawReleaseUrl = json.optString("html_url", RELEASES_PAGE_URL).trim()
+            val releaseUrl = if (isTrustedUrl(rawReleaseUrl)) rawReleaseUrl else RELEASES_PAGE_URL
             val notes = json.optString("body", "").trim()
             val assets = json.optJSONArray("assets")
             var apkUrl: String? = null
@@ -105,10 +149,13 @@ object UpdateChecker {
                     val asset = assets.optJSONObject(i) ?: continue
                     val name = asset.optString("name", "")
                     if (name.endsWith(".apk", ignoreCase = true)) {
-                        apkUrl = asset.optString("browser_download_url", "").ifBlank { null }
-                        apkName = asset.optString("label", "").ifBlank { name }
-                        apkSize = asset.optLong("size", 0L)
-                        break
+                        val candidateUrl = asset.optString("browser_download_url", "").trim()
+                        if (isTrustedUrl(candidateUrl)) {
+                            apkUrl = candidateUrl
+                            apkName = asset.optString("label", "").ifBlank { name }
+                            apkSize = asset.optLong("size", 0L)
+                            break
+                        }
                     }
                 }
             }
@@ -134,6 +181,24 @@ object UpdateChecker {
         }
     }
 
+    private fun readLimitedUtf8(input: java.io.InputStream, maxBytes: Int): String {
+        input.use { stream ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(4096)
+            var total = 0
+            while (true) {
+                val read = stream.read(buffer)
+                if (read == -1) break
+                total += read
+                if (total > maxBytes) {
+                    throw IllegalStateException("Response body exceeds limit ($maxBytes bytes)")
+                }
+                out.write(buffer, 0, read)
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
+    }
+
     /**
      * 使用 Android 系统 DownloadManager 下载 APK 到应用专属外部下载目录（零存储权限，
      * 兼容移动网络/VPN 重连，同时在系统通知栏与弹窗同步展示实时进度）。
@@ -142,8 +207,14 @@ object UpdateChecker {
         context: Context,
         url: String,
         fileName: String,
+        expectedSizeBytes: Long = 0L,
+        onPausedChange: (paused: Boolean) -> Unit = {},
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
+        if (!isTrustedUrl(url)) {
+            return@withContext Result.failure(IllegalArgumentException("Untrusted download URL"))
+        }
+
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
             ?: return@withContext Result.failure(IllegalStateException("DownloadManager unavailable"))
 
@@ -158,8 +229,7 @@ object UpdateChecker {
             }
         }
 
-        val safeName = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            .let { if (it.endsWith(".apk", ignoreCase = true)) it else "$it.apk" }
+        val safeName = sanitizeApkFileName(fileName)
         val targetFile = File(downloadDir, safeName)
         if (targetFile.exists()) targetFile.delete()
 
@@ -170,12 +240,15 @@ object UpdateChecker {
                 setMimeType("application/vnd.android.package-archive")
                 setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 setAllowedOverMetered(true)
-                setAllowedOverRoaming(true)
+                setAllowedOverRoaming(false)
                 setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, safeName)
             }
             downloadId = dm.enqueue(request)
 
             val query = DownloadManager.Query().setFilterById(downloadId)
+            var lastDownloaded = -1L
+            var lastProgressAtMs = System.currentTimeMillis()
+            var lastPausedState = false
             while (true) {
                 coroutineContext.ensureActive()
                 var status = DownloadManager.STATUS_PENDING
@@ -197,19 +270,41 @@ object UpdateChecker {
                     if (totalIdx >= 0) total = cursor.getLong(totalIdx)
                 }
 
+                val now = System.currentTimeMillis()
+                if (downloaded != lastDownloaded) {
+                    lastDownloaded = downloaded
+                    lastProgressAtMs = now
+                }
+                val isPaused = status == DownloadManager.STATUS_PAUSED
+                if (isPaused != lastPausedState) {
+                    lastPausedState = isPaused
+                    withContext(Dispatchers.Main) {
+                        onPausedChange(isPaused)
+                    }
+                }
+
                 withContext(Dispatchers.Main) {
                     onProgress(downloaded, total)
                 }
 
                 when (status) {
                     DownloadManager.STATUS_SUCCESSFUL -> {
-                        if (targetFile.exists() && targetFile.length() > 0L) {
+                        if (targetFile.exists() && isDownloadedFileValid(targetFile.length(), expectedSizeBytes)) {
                             return@withContext Result.success(targetFile)
                         }
-                        return@withContext Result.failure(IllegalStateException("APK file missing"))
+                        runCatching { targetFile.delete() }
+                        return@withContext Result.failure(IllegalStateException("APK integrity check failed"))
                     }
                     DownloadManager.STATUS_FAILED -> {
                         return@withContext Result.failure(IllegalStateException(formatDmError(reason)))
+                    }
+                    DownloadManager.STATUS_PAUSED, DownloadManager.STATUS_PENDING -> {
+                        if (now - lastProgressAtMs >= STALL_TIMEOUT_MS) {
+                            runCatching { dm.remove(downloadId) }
+                            return@withContext Result.failure(
+                                IllegalStateException("stalled: ${formatDmPausedReason(reason)}"),
+                            )
+                        }
                     }
                 }
                 delay(250L)
@@ -226,7 +321,7 @@ object UpdateChecker {
         Result.failure(IllegalStateException("Download aborted"))
     }
 
-    private fun formatDmError(reason: Int): String = when (reason) {
+    internal fun formatDmError(reason: Int): String = when (reason) {
         DownloadManager.ERROR_CANNOT_RESUME -> "cannot resume"
         DownloadManager.ERROR_DEVICE_NOT_FOUND -> "storage not found"
         DownloadManager.ERROR_FILE_ALREADY_EXISTS -> "file exists"
@@ -237,6 +332,13 @@ object UpdateChecker {
         DownloadManager.ERROR_UNHANDLED_HTTP_CODE -> "unhandled HTTP error"
         in 400..599 -> "HTTP $reason"
         else -> "code $reason"
+    }
+
+    internal fun formatDmPausedReason(reason: Int): String = when (reason) {
+        DownloadManager.PAUSED_WAITING_FOR_NETWORK -> "waiting for network"
+        DownloadManager.PAUSED_WAITING_TO_RETRY -> "waiting to retry"
+        DownloadManager.PAUSED_QUEUED_FOR_WIFI -> "waiting for Wi-Fi"
+        else -> "paused ($reason)"
     }
 
     /** Android 8+ 检查是否已授予“安装未知应用”权限 */
@@ -284,10 +386,11 @@ object UpdateChecker {
         }
     }
 
-    /** 在系统浏览器打开下载链接或 Releases 页面 */
+    /** 在系统浏览器打开可信下载链接或 Releases 页面 */
     fun openInBrowser(context: Context, url: String) {
+        val safeUrl = if (isTrustedUrl(url)) url else RELEASES_PAGE_URL
         try {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)

@@ -31,8 +31,8 @@ import com.jumptool.ui.theme.LocalFlowColors
 fun StatCard(
     label: String,
     value: String,
-    unit: String = "",
     modifier: Modifier = Modifier,
+    unit: String = "",
 ) {
     val c = LocalFlowColors.current
     Row(

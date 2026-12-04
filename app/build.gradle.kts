@@ -13,8 +13,8 @@ android {
         applicationId = "com.jumptool.flowstate"
         minSdk = 24
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.0.3"
+        versionCode = 5
+        versionName = "1.0.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
@@ -94,7 +94,6 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
-    implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.activity.compose)
 
     // Compose
@@ -121,8 +120,8 @@ dependencies {
     ksp(libs.androidx.room.compiler)
 
     // Annotation (OptIn)
-    implementation("androidx.annotation:annotation:1.8.2")
+    implementation(libs.androidx.annotation)
 
     // 单元测试
-    testImplementation("junit:junit:4.13.2")
+    testImplementation(libs.junit)
 }

@@ -1,6 +1,7 @@
 package com.jumptool.counter
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
@@ -443,5 +444,81 @@ class JumpCounterEngineTest {
         // 首圈尚未完成周期测算最多多计 1 次，稳态后每 2 跳精确算 1 次
         assertTrue("等高垫步 20 跳 10 绳应计 10–11 次，实际=${engine.count}", engine.count in 10..11)
         assertTrue("应过滤绝大多数垫步，实际过滤=${engine.doubleBounceFilteredCount}", engine.doubleBounceFilteredCount >= 9)
+    }
+
+    @Test
+    fun nonMonotonicTimestamps_ignoredSafelyWithoutFalseCount() {
+        val engine = JumpCounterEngine(sensitivity = 0.65f)
+        val t0 = calibrateStanding(engine)
+        // 连续输入重复与倒流时间戳，不应崩溃或误计
+        engine.onFrame(frame(tMs = t0, bodyLiftPx = 0f))
+        engine.onFrame(frame(tMs = t0, bodyLiftPx = 28f))
+        engine.onFrame(frame(tMs = t0 - 100L, bodyLiftPx = 0f))
+        engine.onFrame(frame(tMs = t0 - 50L, bodyLiftPx = 28f))
+        assertEquals(0, engine.count)
+    }
+
+    @Test
+    fun consecutiveMissedFrames_dropsTrackingAndResetsState() {
+        val engine = JumpCounterEngine(sensitivity = 0.65f)
+        var t = calibrateStanding(engine)
+        engine.onFrame(frame(tMs = t, bodyLiftPx = 24f))
+        assertTrue(engine.isTracking)
+        // 超过 maxMissedFrames (10) 且时间间隔超过 gapResetMs (450ms) 后应退出追踪并回到 GROUND
+        repeat(15) {
+            t += 33L
+            engine.onMissedFrame(t)
+        }
+        assertFalse(engine.isTracking)
+        assertEquals(JumpCounterEngine.State.GROUND, engine.state)
+    }
+
+    @Test
+    fun reset_clearsCountsAndAllowsCleanRecount() {
+        val engine = JumpCounterEngine(sensitivity = 0.65f)
+        var t = calibrateStanding(engine)
+        t = runJumps(engine, startMs = t, jumps = 6, bpm = 140f, ampPx = 24f, fps = 30)
+        assertEquals(6, engine.count)
+
+        engine.reset()
+        assertEquals(0, engine.count)
+        assertEquals(0, engine.doubleBounceFilteredCount)
+        assertEquals(JumpCounterEngine.State.GROUND, engine.state)
+        assertFalse(engine.isTracking)
+
+        val t2 = calibrateStanding(engine)
+        runJumps(engine, startMs = t2, jumps = 4, bpm = 140f, ampPx = 24f, fps = 30)
+        assertEquals(4, engine.count)
+    }
+
+    @Test
+    fun strictRopeCheck_rejectsHandsRaisedAboveShoulders() {
+        val engine = JumpCounterEngine(sensitivity = 0.65f, strictRopeCheck = true)
+        var t = calibrateStanding(engine)
+        val jumps = 8
+        val periodMs = 60_000f / 140f
+        val stepMs = 33L
+        val start = t
+        val end = t + (jumps * periodMs + 200f).toLong()
+        while (t <= end) {
+            val elapsed = (t - start).toFloat()
+            val cycleIdx = (elapsed / periodMs).toInt()
+            val phase = (elapsed % periodMs) / periodMs
+            val lift = if (cycleIdx < jumps) (0.5f * (1f - cos(2.0 * PI * phase).toFloat())) * 24f else 0f
+            val base = frame(tMs = t, bodyLiftPx = lift)
+            val angle = (2.0 * PI * (elapsed / periodMs)).toFloat()
+            // 双手高举过头顶快速挥舞（y 远小于肩部 y），严格模式应拒绝计数
+            val overHeadY = base.leftShoulderY - 60f + 24f * sin(angle).toFloat()
+            engine.onFrame(
+                base.copy(
+                    leftWristX = 160f + 24f * cos(angle).toFloat(),
+                    leftWristY = overHeadY,
+                    rightWristX = 320f - 24f * cos(angle).toFloat(),
+                    rightWristY = overHeadY,
+                ),
+            )
+            t += stepMs
+        }
+        assertEquals(0, engine.count)
     }
 }

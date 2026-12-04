@@ -11,11 +11,8 @@ interface SessionDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(session: SessionEntity): Long
 
-    @Query("SELECT * FROM sessions ORDER BY startedAt DESC")
+    @Query("SELECT * FROM sessions ORDER BY startedAt DESC LIMIT 200")
     fun observeAll(): Flow<List<SessionEntity>>
-
-    @Query("SELECT * FROM sessions ORDER BY startedAt DESC")
-    suspend fun getAll(): List<SessionEntity>
 
     @Query("SELECT COALESCE(SUM(jumpCount), 0) FROM sessions")
     fun observeTotalJumps(): Flow<Int>

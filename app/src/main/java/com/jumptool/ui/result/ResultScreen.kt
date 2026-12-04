@@ -36,8 +36,8 @@ fun ResultScreen(
     calories: Int,
     avgSpeed: Int,
     onSave: () -> Unit,
-    onDone: () -> Unit = {},
     modifier: Modifier = Modifier,
+    onDone: () -> Unit = {},
 ) {
     val s = LocalAppStrings.current
     val c = LocalFlowColors.current

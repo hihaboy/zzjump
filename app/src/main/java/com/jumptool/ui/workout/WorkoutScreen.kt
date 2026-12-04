@@ -86,18 +86,20 @@ fun WorkoutScreen(
     jumpsPerMin: Int,
     countdownValue: Int,
     fullBodyInFrame: Boolean,
-    cameraGranted: Boolean = true,
-    framingStatus: FramingStatus = if (fullBodyInFrame) FramingStatus.READY else FramingStatus.NO_PERSON,
     onSelectMode: (WorkoutMode) -> Unit,
     onTargetCountChange: (Int) -> Unit,
     onStart: () -> Unit,
-    onRequestCamera: () -> Unit = {},
-    onOpenSettings: () -> Unit = {},
     onTogglePause: () -> Unit,
     onReset: () -> Unit,
     onStop: () -> Unit,
     onSwitchCamera: () -> Unit,
     modifier: Modifier = Modifier,
+    cameraGranted: Boolean = true,
+    cameraError: Boolean = false,
+    framingStatus: FramingStatus = if (fullBodyInFrame) FramingStatus.READY else FramingStatus.NO_PERSON,
+    onRequestCamera: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onRetryCamera: () -> Unit = {},
     isRunningActive: Boolean = true,
     cameraSlot: @Composable () -> Unit = {},
 ) {
@@ -110,8 +112,8 @@ fun WorkoutScreen(
         // 1) 摄像头铺满全屏
         cameraSlot()
 
-        // 1.5) 准备阶段站位参考框（仅已获相机权限时显示）
-        if (phase == WorkoutPhase.Idle && cameraGranted) {
+        // 1.5) 准备阶段站位参考框（仅已获相机权限且相机正常时显示）
+        if (phase == WorkoutPhase.Idle && cameraGranted && !cameraError) {
             StandingGuideFrame(
                 ready = fullBodyInFrame,
                 modifier = Modifier.fillMaxSize(),
@@ -234,6 +236,33 @@ fun WorkoutScreen(
                         fontSize = 13.sp,
                     )
                 }
+            }
+        } else if (cameraError) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 32.dp)
+                    .background(Color(0xDD0C0F0F), RoundedCornerShape(14.dp))
+                    .border(1.dp, Color(0xFFE53935).copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 24.dp, vertical = 20.dp),
+            ) {
+                Text(
+                    text = s.cameraBindErrorHint,
+                    color = OnSurface,
+                    fontFamily = FontSpaceGrotesk,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                    textAlign = TextAlign.Center,
+                )
+                GlassButton(
+                    text = s.cameraRetryBtn,
+                    enabled = true,
+                    onClick = onRetryCamera,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         } else if (phase == WorkoutPhase.Idle && !fullBodyInFrame) {
             Box(

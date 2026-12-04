@@ -54,10 +54,10 @@ data class UserSettings(
 fun SettingsScreen(
     settings: UserSettings,
     onChange: (UserSettings) -> Unit,
+    modifier: Modifier = Modifier,
     updateStatusText: String? = null,
     isCheckingUpdate: Boolean = false,
     onCheckUpdate: () -> Unit = {},
-    modifier: Modifier = Modifier,
 ) {
     val s = LocalAppStrings.current
     val c = LocalFlowColors.current

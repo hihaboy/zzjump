@@ -38,6 +38,7 @@ class CameraBind(
         previewView: PreviewView,
         useFront: Boolean,
         analyzer: PoseAnalyzer,
+        onBindResult: (Throwable?) -> Unit = {},
     ) {
         ensureExecutor()
         analyzer.isFrontCamera = useFront
@@ -89,8 +90,10 @@ class CameraBind(
 
                 provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
                 Log.i(TAG, "camera bound front=$useFront")
+                onBindResult(null)
             } catch (e: Exception) {
                 Log.e(TAG, "bind failed", e)
+                onBindResult(e)
             }
         }, ContextCompat.getMainExecutor(context))
     }

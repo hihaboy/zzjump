@@ -118,6 +118,7 @@ data class AppStrings(
     val updateOpenBrowser: String,
     val updateLater: String,
     val updateDownloading: String,
+    val updateDownloadPaused: String,
     val updateDownloadFailed: String,
     val updateDefaultNotes: String,
     val updateCancel: String,
@@ -126,6 +127,8 @@ data class AppStrings(
     val cameraPermDeniedHint: String,
     val cameraPermRequestBtn: String,
     val openSystemSettings: String,
+    val cameraBindErrorHint: String,
+    val cameraRetryBtn: String,
 ) {
     fun formatPace(jpm: Int): String = if (language == AppLanguage.EN) "$jpm /min" else "$jpm 次/分"
     fun formatRemainingReps(n: Int): String = if (language == AppLanguage.EN) "$n" else "${n}个"
@@ -245,6 +248,7 @@ val ZhStrings = AppStrings(
     updateOpenBrowser = "浏览器下载",
     updateLater = "稍后",
     updateDownloading = "正在下载安装包…",
+    updateDownloadPaused = "下载暂停，等待网络恢复…",
     updateDownloadFailed = "下载失败，可改用浏览器下载",
     updateDefaultNotes = "包含体验优化与问题修复，建议升级到最新版本。",
     updateCancel = "取消",
@@ -253,6 +257,8 @@ val ZhStrings = AppStrings(
     cameraPermDeniedHint = "需要相机权限才能识别跳绳动作",
     cameraPermRequestBtn = "授予相机权限",
     openSystemSettings = "打开系统设置",
+    cameraBindErrorHint = "相机启动失败，请确认未被其他应用占用后重试",
+    cameraRetryBtn = "重试打开相机",
 )
 
 val EnStrings = AppStrings(
@@ -348,6 +354,7 @@ val EnStrings = AppStrings(
     updateOpenBrowser = "Browser",
     updateLater = "Later",
     updateDownloading = "Downloading APK…",
+    updateDownloadPaused = "Download paused, waiting for network…",
     updateDownloadFailed = "Download failed. Try opening in browser",
     updateDefaultNotes = "Includes improvements and bug fixes.",
     updateCancel = "Cancel",
@@ -356,6 +363,8 @@ val EnStrings = AppStrings(
     cameraPermDeniedHint = "Camera permission is required for jump detection",
     cameraPermRequestBtn = "Grant Camera Permission",
     openSystemSettings = "Open Settings",
+    cameraBindErrorHint = "Failed to start camera. Make sure no other app is using it",
+    cameraRetryBtn = "Retry Camera",
 )
 
 fun stringsFor(language: AppLanguage): AppStrings {
