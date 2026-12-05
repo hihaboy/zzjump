@@ -226,7 +226,6 @@ private fun FlowStateRoot(
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateStatusText by remember { mutableStateOf<String?>(null) }
     var isDownloadingUpdate by remember { mutableStateOf(false) }
-    var isDownloadPaused by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableFloatStateOf(0f) }
     var downloadDetail by remember { mutableStateOf("") }
     var downloadErrorMsg by remember { mutableStateOf<String?>(null) }
@@ -699,11 +698,7 @@ private fun FlowStateRoot(
                         if (isDownloadingUpdate) {
                             Spacer(modifier = Modifier.height(16.dp))
                             Text(
-                                text = when {
-                                    isDownloadPaused -> s.updateDownloadPaused
-                                    downloadDetail.isNotBlank() -> downloadDetail
-                                    else -> s.updateDownloading
-                                },
+                                text = if (downloadDetail.isNotBlank()) downloadDetail else s.updateDownloading,
                                 color = c.accentText,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -760,7 +755,6 @@ private fun FlowStateRoot(
                             }
                             downloadJob = scope.launch {
                                 isDownloadingUpdate = true
-                                isDownloadPaused = false
                                 downloadErrorMsg = null
                                 needInstallPermissionHint = false
                                 downloadProgress = 0f
@@ -771,7 +765,6 @@ private fun FlowStateRoot(
                                         url = apkUrl,
                                         fileName = update.apkName,
                                         expectedSizeBytes = update.apkSizeBytes,
-                                        onPausedChange = { paused -> isDownloadPaused = paused },
                                     ) { done, total ->
                                         val mbDone = done / (1024f * 1024f)
                                         if (total > 0L) {
@@ -802,7 +795,6 @@ private fun FlowStateRoot(
                                     downloadProgress = 0f
                                 } finally {
                                     isDownloadingUpdate = false
-                                    isDownloadPaused = false
                                     downloadJob = null
                                 }
                             }

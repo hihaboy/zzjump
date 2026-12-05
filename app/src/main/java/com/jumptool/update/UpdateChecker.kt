@@ -1,6 +1,5 @@
 package com.jumptool.update
 
-import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -16,7 +15,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -39,14 +41,18 @@ sealed class UpdateCheckResult {
 }
 
 /**
- * 在线更新检查与 APK 下载安装器（对接 GitHub Releases，使用系统 DownloadManager 稳定下载）
+ * 在线更新检查与 APK 下载安装器（对接 GitHub Releases，进程内流式下载 + Range 断点续传，复用应用自身 VPN/网络通道）
  */
 object UpdateChecker {
     private const val TAG = "UpdateChecker"
     private const val LATEST_RELEASE_API = "https://api.github.com/repos/hihaboy/zzjump/releases/latest"
     const val RELEASES_PAGE_URL = "https://github.com/hihaboy/zzjump/releases"
     private const val MAX_API_RESPONSE_BYTES = 512 * 1024
-    private const val STALL_TIMEOUT_MS = 45_000L
+    private const val MAX_DOWNLOAD_ATTEMPTS = 5
+    private const val MAX_REDIRECTS = 6
+    private const val CONNECT_TIMEOUT_MS = 15_000
+    private const val READ_TIMEOUT_MS = 30_000
+    private const val PROGRESS_EMIT_INTERVAL_MS = 150L
 
     private val TRUSTED_HOSTS = setOf(
         "github.com",
@@ -200,145 +206,249 @@ object UpdateChecker {
     }
 
     /**
-     * 使用 Android 系统 DownloadManager 下载 APK 到应用专属外部下载目录（零存储权限，
-     * 兼容移动网络/VPN 重连，同时在系统通知栏与弹窗同步展示实时进度）。
+     * 在应用进程内流式下载 APK 到应用专属外部下载目录（零存储权限，复用应用自身 VPN/代理通道，
+     * 支持 HTTP Range 断点续传与断流自动重试）。
      */
     suspend fun downloadApk(
         context: Context,
         url: String,
         fileName: String,
         expectedSizeBytes: Long = 0L,
-        onPausedChange: (paused: Boolean) -> Unit = {},
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         if (!isTrustedUrl(url)) {
             return@withContext Result.failure(IllegalArgumentException("Untrusted download URL"))
         }
 
-        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-            ?: return@withContext Result.failure(IllegalStateException("DownloadManager unavailable"))
-
         val downloadDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?: return@withContext Result.failure(IllegalStateException("Storage unavailable"))
         downloadDir.mkdirs()
 
-        // 清理历史旧版安装包，防止多版本 ~100MB 堆积
+        val safeName = sanitizeApkFileName(fileName)
+        val partName = "$safeName.part"
+        // 清理其他版本的残留安装包与临时分片，保留当前版本 .part 以便手动重试时断点续传
         downloadDir.listFiles()?.forEach { old ->
-            if (old.name.endsWith(".apk", ignoreCase = true)) {
+            val isOldApk = old.name.endsWith(".apk", ignoreCase = true) && old.name != safeName
+            val isOldPart = old.name.endsWith(".apk.part", ignoreCase = true) && old.name != partName
+            if (isOldApk || isOldPart) {
                 runCatching { old.delete() }
             }
         }
 
-        val safeName = sanitizeApkFileName(fileName)
         val targetFile = File(downloadDir, safeName)
-        if (targetFile.exists()) targetFile.delete()
-
-        var downloadId = -1L
-        try {
-            val request = DownloadManager.Request(Uri.parse(url)).apply {
-                setTitle(fileName)
-                setMimeType("application/vnd.android.package-archive")
-                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                setAllowedOverMetered(true)
-                setAllowedOverRoaming(false)
-                setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, safeName)
-            }
-            downloadId = dm.enqueue(request)
-
-            val query = DownloadManager.Query().setFilterById(downloadId)
-            var lastDownloaded = -1L
-            var lastProgressAtMs = System.currentTimeMillis()
-            var lastPausedState = false
-            while (true) {
-                coroutineContext.ensureActive()
-                var status = DownloadManager.STATUS_PENDING
-                var reason = 0
-                var downloaded = 0L
-                var total = -1L
-
-                dm.query(query)?.use { cursor ->
-                    if (!cursor.moveToFirst()) {
-                        return@withContext Result.failure(IllegalStateException("Download cancelled"))
-                    }
-                    val statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
-                    val reasonIdx = cursor.getColumnIndex(DownloadManager.COLUMN_REASON)
-                    val dlIdx = cursor.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
-                    val totalIdx = cursor.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
-                    if (statusIdx >= 0) status = cursor.getInt(statusIdx)
-                    if (reasonIdx >= 0) reason = cursor.getInt(reasonIdx)
-                    if (dlIdx >= 0) downloaded = cursor.getLong(dlIdx)
-                    if (totalIdx >= 0) total = cursor.getLong(totalIdx)
-                }
-
-                val now = System.currentTimeMillis()
-                if (downloaded != lastDownloaded) {
-                    lastDownloaded = downloaded
-                    lastProgressAtMs = now
-                }
-                val isPaused = status == DownloadManager.STATUS_PAUSED
-                if (isPaused != lastPausedState) {
-                    lastPausedState = isPaused
-                    withContext(Dispatchers.Main) {
-                        onPausedChange(isPaused)
-                    }
-                }
-
+        downloadFileWithResume(
+            url = url,
+            targetFile = targetFile,
+            expectedSizeBytes = expectedSizeBytes,
+            onProgress = { downloaded, total ->
                 withContext(Dispatchers.Main) {
                     onProgress(downloaded, total)
                 }
+            },
+        ).onFailure { err ->
+            Log.e(TAG, "downloadApk failed: ${err.message}", err)
+        }
+    }
 
-                when (status) {
-                    DownloadManager.STATUS_SUCCESSFUL -> {
-                        if (targetFile.exists() && isDownloadedFileValid(targetFile.length(), expectedSizeBytes)) {
-                            return@withContext Result.success(targetFile)
+    internal suspend fun downloadFileWithResume(
+        url: String,
+        targetFile: File,
+        expectedSizeBytes: Long = 0L,
+        maxAttempts: Int = MAX_DOWNLOAD_ATTEMPTS,
+        urlValidator: (String) -> Boolean = ::isTrustedUrl,
+        onProgress: suspend (downloadedBytes: Long, totalBytes: Long) -> Unit,
+    ): Result<File> {
+        if (!urlValidator(url)) {
+            return Result.failure(IllegalArgumentException("Untrusted download URL"))
+        }
+        targetFile.parentFile?.mkdirs()
+
+        // 若目标版本已完整下载，直接复用
+        if (targetFile.exists()) {
+            if (isDownloadedFileValid(targetFile.length(), expectedSizeBytes)) {
+                onProgress(targetFile.length(), targetFile.length())
+                return Result.success(targetFile)
+            }
+            runCatching { targetFile.delete() }
+        }
+
+        val partFile = File(targetFile.parentFile, "${targetFile.name}.part")
+        if (partFile.exists() && expectedSizeBytes > 0L && partFile.length() > expectedSizeBytes) {
+            runCatching { partFile.delete() }
+        }
+
+        var lastError: Throwable = IllegalStateException("Download failed")
+        for (attempt in 1..maxAttempts.coerceAtLeast(1)) {
+            coroutineContext.ensureActive()
+            var conn: HttpURLConnection? = null
+            try {
+                var resumeOffset = if (partFile.exists()) partFile.length() else 0L
+                if (expectedSizeBytes > 0L && resumeOffset == expectedSizeBytes) {
+                    movePartToTarget(partFile, targetFile)
+                    onProgress(expectedSizeBytes, expectedSizeBytes)
+                    return Result.success(targetFile)
+                }
+
+                conn = openFollowingTrustedRedirects(
+                    initialUrl = url,
+                    resumeOffset = resumeOffset,
+                    urlValidator = urlValidator,
+                )
+                val code = conn.responseCode
+
+                if (code == 416) {
+                    // 本地分片偏移越界，清空重下
+                    runCatching { partFile.delete() }
+                    lastError = IOException("HTTP 416 range reset")
+                    continue
+                }
+                if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
+                    val err = IOException("HTTP $code")
+                    if (code in 500..599 || code == 429 || code == 408) {
+                        lastError = err
+                        if (attempt < maxAttempts) {
+                            delay(attempt * 1000L)
+                            continue
                         }
-                        runCatching { targetFile.delete() }
-                        return@withContext Result.failure(IllegalStateException("APK integrity check failed"))
                     }
-                    DownloadManager.STATUS_FAILED -> {
-                        return@withContext Result.failure(IllegalStateException(formatDmError(reason)))
-                    }
-                    DownloadManager.STATUS_PAUSED, DownloadManager.STATUS_PENDING -> {
-                        if (now - lastProgressAtMs >= STALL_TIMEOUT_MS) {
-                            runCatching { dm.remove(downloadId) }
-                            return@withContext Result.failure(
-                                IllegalStateException("stalled: ${formatDmPausedReason(reason)}"),
-                            )
+                    return Result.failure(err)
+                }
+
+                val isPartial = code == HttpURLConnection.HTTP_PARTIAL && resumeOffset > 0L
+                if (!isPartial) {
+                    resumeOffset = 0L
+                }
+                val contentLength = conn.contentLengthLong
+                val totalBytes = resolveTotalBytes(
+                    isPartial = isPartial,
+                    resumeOffset = resumeOffset,
+                    contentLength = contentLength,
+                    contentRangeHeader = conn.getHeaderField("Content-Range"),
+                    expectedSizeBytes = expectedSizeBytes,
+                )
+
+                var downloaded = resumeOffset
+                var lastEmitMs = 0L
+                onProgress(downloaded, totalBytes)
+
+                conn.inputStream.use { input ->
+                    FileOutputStream(partFile, isPartial).use { output ->
+                        val buffer = ByteArray(32 * 1024)
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmitMs >= PROGRESS_EMIT_INTERVAL_MS) {
+                                lastEmitMs = now
+                                onProgress(downloaded, totalBytes)
+                            }
                         }
+                        output.flush()
                     }
                 }
-                delay(250L)
+                onProgress(downloaded, totalBytes)
+
+                val targetTotal = if (expectedSizeBytes > 0L) expectedSizeBytes else totalBytes
+                if (targetTotal > 0L && downloaded < targetTotal) {
+                    throw EOFException("Incomplete download ($downloaded/$targetTotal)")
+                }
+                if (!isDownloadedFileValid(partFile.length(), expectedSizeBytes)) {
+                    runCatching { partFile.delete() }
+                    return Result.failure(IllegalStateException("APK integrity check failed"))
+                }
+
+                movePartToTarget(partFile, targetFile)
+                return Result.success(targetFile)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SecurityException) {
+                return Result.failure(e)
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt < maxAttempts) {
+                    delay(attempt * 1000L)
+                }
+            } catch (e: Exception) {
+                return Result.failure(e)
+            } finally {
+                conn?.disconnect()
             }
-        } catch (e: CancellationException) {
-            if (downloadId >= 0L) runCatching { dm.remove(downloadId) }
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "downloadApk failed", e)
-            if (downloadId >= 0L) runCatching { dm.remove(downloadId) }
-            return@withContext Result.failure(e)
         }
-        @Suppress("UNREACHABLE_CODE")
-        Result.failure(IllegalStateException("Download aborted"))
+        return Result.failure(lastError)
     }
 
-    internal fun formatDmError(reason: Int): String = when (reason) {
-        DownloadManager.ERROR_CANNOT_RESUME -> "cannot resume"
-        DownloadManager.ERROR_DEVICE_NOT_FOUND -> "storage not found"
-        DownloadManager.ERROR_FILE_ALREADY_EXISTS -> "file exists"
-        DownloadManager.ERROR_FILE_ERROR -> "file I/O error"
-        DownloadManager.ERROR_HTTP_DATA_ERROR -> "network data error"
-        DownloadManager.ERROR_INSUFFICIENT_SPACE -> "insufficient space"
-        DownloadManager.ERROR_TOO_MANY_REDIRECTS -> "too many redirects"
-        DownloadManager.ERROR_UNHANDLED_HTTP_CODE -> "unhandled HTTP error"
-        in 400..599 -> "HTTP $reason"
-        else -> "code $reason"
+    private fun openFollowingTrustedRedirects(
+        initialUrl: String,
+        resumeOffset: Long,
+        urlValidator: (String) -> Boolean,
+    ): HttpURLConnection {
+        var currentUrl = initialUrl
+        for (hop in 0..MAX_REDIRECTS) {
+            if (!urlValidator(currentUrl)) {
+                throw SecurityException("Untrusted redirect URL")
+            }
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                setRequestProperty("User-Agent", "zzjump-android")
+                setRequestProperty("Accept", "application/octet-stream, */*")
+                // 禁用透明 gzip，确保 Content-Length 与字节续传偏移一致
+                setRequestProperty("Accept-Encoding", "identity")
+                if (resumeOffset > 0L) {
+                    setRequestProperty("Range", "bytes=$resumeOffset-")
+                }
+            }
+            val code = conn.responseCode
+            if (code in setOf(301, 302, 303, 307, 308)) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (location.isNullOrBlank()) {
+                    throw IOException("Redirect missing Location")
+                }
+                currentUrl = URL(URL(currentUrl), location).toString()
+                continue
+            }
+            return conn
+        }
+        throw IOException("Too many redirects")
     }
 
-    internal fun formatDmPausedReason(reason: Int): String = when (reason) {
-        DownloadManager.PAUSED_WAITING_FOR_NETWORK -> "waiting for network"
-        DownloadManager.PAUSED_WAITING_TO_RETRY -> "waiting to retry"
-        DownloadManager.PAUSED_QUEUED_FOR_WIFI -> "waiting for Wi-Fi"
-        else -> "paused ($reason)"
+    internal fun parseContentRangeTotal(header: String?): Long {
+        if (header.isNullOrBlank()) return -1L
+        val totalPart = header.substringAfter('/', "").trim()
+        return totalPart.toLongOrNull()?.takeIf { it > 0L } ?: -1L
+    }
+
+    private fun resolveTotalBytes(
+        isPartial: Boolean,
+        resumeOffset: Long,
+        contentLength: Long,
+        contentRangeHeader: String?,
+        expectedSizeBytes: Long,
+    ): Long {
+        if (isPartial) {
+            val fromRange = parseContentRangeTotal(contentRangeHeader)
+            if (fromRange > 0L) return fromRange
+            if (contentLength > 0L) return resumeOffset + contentLength
+        } else if (contentLength > 0L) {
+            return contentLength
+        }
+        return expectedSizeBytes.takeIf { it > 0L } ?: -1L
+    }
+
+    private fun movePartToTarget(partFile: File, targetFile: File) {
+        if (targetFile.exists()) {
+            targetFile.delete()
+        }
+        if (!partFile.renameTo(targetFile)) {
+            partFile.copyTo(targetFile, overwrite = true)
+            partFile.delete()
+        }
     }
 
     /** Android 8+ 检查是否已授予“安装未知应用”权限 */
