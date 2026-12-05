@@ -13,8 +13,8 @@ android {
         applicationId = "com.jumptool.flowstate"
         minSdk = 24
         targetSdk = 35
-        versionCode = 13
-        versionName = "1.1.12"
+        versionCode = 14
+        versionName = "1.1.13"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             // 仅打包现代 64 位安卓手机架构，去掉 53 MB 模拟器/32位原生库，APK 由 96.5 MB 降至 ~43 MB
@@ -122,9 +122,6 @@ dependencies {
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
-
-    // 网络（在线更新：TLS 1.3 + HTTP/2）
-    implementation(libs.okhttp)
 
     // Annotation (OptIn)
     implementation(libs.androidx.annotation)

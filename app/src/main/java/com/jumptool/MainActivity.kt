@@ -1,13 +1,11 @@
 package com.jumptool
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -15,18 +13,13 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -36,7 +29,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -82,11 +74,9 @@ import com.jumptool.ui.workout.ONE_MINUTE_MS
 import com.jumptool.ui.workout.WorkoutMode
 import com.jumptool.ui.workout.WorkoutPhase
 import com.jumptool.ui.workout.WorkoutScreen
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.io.File
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : ComponentActivity() {
@@ -222,31 +212,11 @@ private fun FlowStateRoot(
     var resultCalories by remember { mutableIntStateOf(0) }
     var resultSpeed by remember { mutableIntStateOf(0) }
 
-    // 在线更新状态
+    // 在线更新状态（仅版本检测 + 跳转浏览器下载）
     var availableUpdate by remember { mutableStateOf<ReleaseUpdate?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateStatusText by remember { mutableStateOf<String?>(null) }
-    var isDownloadingUpdate by remember { mutableStateOf(false) }
-    var downloadProgress by remember { mutableFloatStateOf(0f) }
-    var downloadDetail by remember { mutableStateOf("") }
-    var downloadErrorMsg by remember { mutableStateOf<String?>(null) }
-    var downloadJob by remember { mutableStateOf<Job?>(null) }
-    var pendingInstallFile by remember { mutableStateOf<File?>(null) }
-    var needInstallPermissionHint by remember { mutableStateOf(false) }
-
-    // 下载安装包期间保持屏幕常亮，避免在设置页息屏后被系统冻结后台网络
-    DisposableEffect(isDownloadingUpdate) {
-        val window = (context as? Activity)?.window
-        if (isDownloadingUpdate) {
-            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-        onDispose {
-            if (isDownloadingUpdate) {
-                window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            }
-        }
-    }
 
     fun triggerUpdateCheck(manual: Boolean) {
         if (isCheckingUpdate) return
@@ -669,23 +639,18 @@ private fun FlowStateRoot(
         }
         }
 
-        // 在线更新弹窗（发现新版本时展示，支持滚动说明、可取消下载、未知来源权限引导与浏览器兜底）
+        // 在线更新弹窗（发现新版本时展示更新说明，一键跳转系统浏览器下载）
         val update = availableUpdate
         if (showUpdateDialog && update != null) {
             val s = LocalAppStrings.current
             val c = LocalFlowColors.current
             val sizeMb = if (update.apkSizeBytes > 0L) {
-                " · %.1f MB".format(update.apkSizeBytes / (1024f * 1024f))
+                " · " + String.format(Locale.US, "%.1f MB", update.apkSizeBytes / (1024f * 1024f))
             } else {
                 ""
             }
             AlertDialog(
-                onDismissRequest = {
-                    if (!isDownloadingUpdate) {
-                        showUpdateDialog = false
-                        needInstallPermissionHint = false
-                    }
-                },
+                onDismissRequest = { showUpdateDialog = false },
                 containerColor = c.surfaceContainer,
                 titleContentColor = c.onSurface,
                 textContentColor = c.onSurfaceVariant,
@@ -697,158 +662,38 @@ private fun FlowStateRoot(
                     )
                 },
                 text = {
-                    Column {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 220.dp)
-                                .verticalScroll(rememberScrollState()),
-                        ) {
-                            Text(
-                                text = update.notes.ifBlank { s.updateDefaultNotes },
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
-                            )
-                        }
-                        if (isDownloadingUpdate) {
-                            Spacer(modifier = Modifier.height(16.dp))
-                            Text(
-                                text = if (downloadDetail.isNotBlank()) downloadDetail else s.updateDownloading,
-                                color = c.accentText,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            LinearProgressIndicator(
-                                progress = { downloadProgress.coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth(),
-                                color = c.accentText,
-                                trackColor = c.surfaceContainerHigh,
-                            )
-                        } else if (needInstallPermissionHint) {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = s.updateNeedInstallPerm,
-                                color = c.accentText,
-                                fontSize = 12.sp,
-                                lineHeight = 18.sp,
-                            )
-                        } else if (downloadErrorMsg != null) {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "${s.updateDownloadFailed}（$downloadErrorMsg）",
-                                color = androidx.compose.ui.graphics.Color(0xFFE53935),
-                                fontSize = 12.sp,
-                            )
-                        }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 240.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Text(
+                            text = update.notes.ifBlank { s.updateDefaultNotes },
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                        )
                     }
                 },
                 confirmButton = {
-                    val readyFile = pendingInstallFile?.takeIf { it.exists() }
                     TextButton(
-                        enabled = !isDownloadingUpdate,
                         onClick = {
-                            // 若已下载完成（如刚从未知来源授权页返回），直接尝试安装免重复下载
-                            if (readyFile != null) {
-                                if (!UpdateChecker.canInstallApk(context)) {
-                                    needInstallPermissionHint = true
-                                    UpdateChecker.openUnknownSourcesSettings(context)
-                                } else {
-                                    needInstallPermissionHint = false
-                                    showUpdateDialog = false
-                                    if (!UpdateChecker.installApk(context, readyFile)) {
-                                        UpdateChecker.openInBrowser(context, update.releaseUrl)
-                                    }
-                                }
-                                return@TextButton
-                            }
-                            val apkUrl = update.apkUrl
-                            if (apkUrl.isNullOrBlank()) {
-                                UpdateChecker.openInBrowser(context, update.releaseUrl)
-                                showUpdateDialog = false
-                                return@TextButton
-                            }
-                            downloadJob = scope.launch {
-                                isDownloadingUpdate = true
-                                downloadErrorMsg = null
-                                needInstallPermissionHint = false
-                                downloadProgress = 0f
-                                downloadDetail = s.updateDownloading
-                                try {
-                                    val res = UpdateChecker.downloadApk(
-                                        context = context,
-                                        url = apkUrl,
-                                        fileName = update.apkName,
-                                        expectedSizeBytes = update.apkSizeBytes,
-                                        expectedSha256 = update.apkSha256,
-                                    ) { done, total, speed ->
-                                        if (total > 0L) {
-                                            downloadProgress = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                                        }
-                                        downloadDetail = UpdateChecker.formatDownloadProgress(done, total, speed)
-                                    }
-                                    res.onSuccess { file ->
-                                        pendingInstallFile = file
-                                        if (!UpdateChecker.canInstallApk(context)) {
-                                            needInstallPermissionHint = true
-                                            UpdateChecker.openUnknownSourcesSettings(context)
-                                        } else {
-                                            showUpdateDialog = false
-                                            if (!UpdateChecker.installApk(context, file)) {
-                                                UpdateChecker.openInBrowser(context, update.releaseUrl)
-                                            }
-                                        }
-                                    }.onFailure { err ->
-                                        downloadErrorMsg = err.message?.takeIf { it.isNotBlank() }
-                                            ?: err::class.java.simpleName
-                                    }
-                                } catch (_: CancellationException) {
-                                    downloadDetail = ""
-                                    downloadProgress = 0f
-                                } finally {
-                                    isDownloadingUpdate = false
-                                    downloadJob = null
-                                }
-                            }
+                            UpdateChecker.openInBrowser(context, update.apkUrl ?: update.releaseUrl)
+                            showUpdateDialog = false
                         },
                     ) {
                         Text(
-                            text = if (readyFile != null) s.updateInstallNow else s.updateDownloadNow,
+                            text = s.updateOpenBrowser,
                             color = c.accentText,
                             fontWeight = FontWeight.Bold,
                         )
                     }
                 },
                 dismissButton = {
-                    if (isDownloadingUpdate) {
-                        TextButton(
-                            onClick = {
-                                downloadJob?.cancel()
-                                downloadJob = null
-                                isDownloadingUpdate = false
-                            },
-                        ) {
-                            Text(s.updateCancel, color = c.onSurfaceVariant)
-                        }
-                    } else {
-                        Row {
-                            TextButton(
-                                onClick = {
-                                    UpdateChecker.openInBrowser(context, update.apkUrl ?: update.releaseUrl)
-                                    showUpdateDialog = false
-                                },
-                            ) {
-                                Text(s.updateOpenBrowser, color = c.onSurfaceVariant)
-                            }
-                            TextButton(
-                                onClick = {
-                                    showUpdateDialog = false
-                                    needInstallPermissionHint = false
-                                },
-                            ) {
-                                Text(s.updateLater, color = c.onSurfaceMuted)
-                            }
-                        }
+                    TextButton(
+                        onClick = { showUpdateDialog = false },
+                    ) {
+                        Text(s.updateLater, color = c.onSurfaceMuted)
                     }
                 },
             )
