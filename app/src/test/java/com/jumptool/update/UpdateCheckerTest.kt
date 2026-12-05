@@ -112,7 +112,7 @@ class UpdateCheckerTest {
     private fun startMiniHttpServer(
         handler: (path: String, headers: Map<String, String>, out: OutputStream) -> Unit,
     ): Pair<ServerSocket, Thread> {
-        val server = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
+        val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
         val worker = thread(isDaemon = true) {
             while (!server.isClosed) {
                 val socket = try {
@@ -150,6 +150,8 @@ class UpdateCheckerTest {
     @Test
     fun downloadFileWithResume_followsRedirectAndResumesAfterMidStreamCut() = runBlocking {
         val payload = ByteArray(128 * 1024) { i -> (i * 31 + 7).toByte() }
+        val expectedSha = MessageDigest.getInstance("SHA-256").digest(payload)
+            .joinToString("") { "%02x".format(it) }
         val cutAt = 48 * 1024
         val assetHits = AtomicInteger(0)
 
@@ -191,26 +193,26 @@ class UpdateCheckerTest {
         }
         port = server.localPort
         try {
-            val target = File(tempFolder.root, "zzjump.v1.0.5.apk")
+            val target = File(tempFolder.root, "zzjump.v1.1.11.apk")
             var lastDone = 0L
             var lastTotal = 0L
             val result = UpdateChecker.downloadFileWithResume(
                 url = "http://127.0.0.1:$port/release.apk",
                 targetFile = target,
                 expectedSizeBytes = payload.size.toLong(),
+                expectedSha256 = expectedSha,
                 maxAttempts = 3,
-                parallelChunks = 1,
                 urlValidator = { it.startsWith("http://127.0.0.1:$port/") },
             ) { done, total, _ ->
                 lastDone = done
                 lastTotal = total
             }
-            assertTrue("断点续传应最终成功，实际=$result", result.isSuccess)
+            assertTrue("OkHttp 4 断点续传应最终成功，实际=$result", result.isSuccess)
             assertEquals(2, assetHits.get())
             assertEquals(payload.size.toLong(), lastDone)
             assertEquals(payload.size.toLong(), lastTotal)
             assertArrayEquals(payload, target.readBytes())
-            assertFalse(File(tempFolder.root, "zzjump.v1.0.5.apk.part").exists())
+            assertFalse(File(tempFolder.root, "zzjump.v1.1.11.apk.part").exists())
         } finally {
             server.close()
         }
@@ -263,7 +265,6 @@ class UpdateCheckerTest {
                 expectedSizeBytes = payload.size.toLong(),
                 expectedSha256 = expectedSha,
                 maxAttempts = 1,
-                parallelChunks = 1,
                 urlValidator = { it.startsWith("http://127.0.0.1:$port/") },
             ) { _, _, _ -> }
             assertTrue(okRes.isSuccess)
@@ -276,80 +277,11 @@ class UpdateCheckerTest {
                 expectedSizeBytes = payload.size.toLong(),
                 expectedSha256 = "0".repeat(64),
                 maxAttempts = 1,
-                parallelChunks = 1,
                 urlValidator = { it.startsWith("http://127.0.0.1:$port/") },
             ) { _, _, _ -> }
             assertTrue("SHA-256 不匹配必须失败", badRes.isFailure)
             assertFalse(badTarget.exists())
             assertFalse(File(tempFolder.root, "bad.apk.part").exists())
-        } finally {
-            server.close()
-        }
-    }
-
-    @Test
-    fun downloadFileWithResume_fourWayParallelChunksWithSingleChunkRetryAndSha256() = runBlocking {
-        val payload = ByteArray(256 * 1024 + 137) { i -> (i * 29 + 11).toByte() }
-        val expectedSha = MessageDigest.getInstance("SHA-256").digest(payload)
-            .joinToString("") { "%02x".format(it) }
-        val chunkRequests = AtomicInteger(0)
-        val injectedCut = AtomicInteger(0)
-
-        var port = 0
-        val (server, _) = startMiniHttpServer { path, headers, out ->
-            when (path) {
-                "/release.apk" -> {
-                    val resp = "HTTP/1.1 302 Found\r\n" +
-                        "Location: http://127.0.0.1:$port/cdn/signed.apk\r\n" +
-                        "Content-Length: 0\r\n" +
-                        "Connection: close\r\n\r\n"
-                    out.write(resp.toByteArray(Charsets.ISO_8859_1))
-                }
-                "/cdn/signed.apk" -> {
-                    val rangeHeader = headers["range"] ?: "bytes=0-${payload.size - 1}"
-                    val parts = rangeHeader.removePrefix("bytes=").split('-')
-                    val start = parts[0].toInt()
-                    val end = parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.toInt() ?: (payload.size - 1)
-                    val len = end - start + 1
-                    val isProbe = start == 0 && end == 0
-                    if (!isProbe) {
-                        chunkRequests.incrementAndGet()
-                    }
-                    // 对第一个非探测大块注入中途断流，验证单分片断点续传
-                    val shouldCut = !isProbe && len > 1024 && injectedCut.compareAndSet(0, 1)
-                    val resp = "HTTP/1.1 206 Partial Content\r\n" +
-                        "Content-Range: bytes $start-$end/${payload.size}\r\n" +
-                        "Content-Length: $len\r\n" +
-                        "Connection: close\r\n\r\n"
-                    out.write(resp.toByteArray(Charsets.ISO_8859_1))
-                    if (shouldCut) {
-                        out.write(payload, start, len / 2)
-                    } else {
-                        out.write(payload, start, len)
-                    }
-                }
-            }
-        }
-        port = server.localPort
-        try {
-            val target = File(tempFolder.root, "parallel.apk")
-            val res = UpdateChecker.downloadFileWithResume(
-                url = "http://127.0.0.1:$port/release.apk",
-                targetFile = target,
-                expectedSizeBytes = payload.size.toLong(),
-                expectedSha256 = expectedSha,
-                maxAttempts = 3,
-                parallelChunks = 4,
-                minParallelBytes = 64 * 1024L,
-                urlValidator = { it.startsWith("http://127.0.0.1:$port/") },
-            ) { _, _, _ -> }
-            assertTrue("4 路并发分片下载+断流续传+SHA256 应全部通过，实际=$res", res.isSuccess)
-            // 4 个分片 + 1 次被注入断流的重试 = 至少 5 次块请求
-            assertTrue("应触发 4 路并发与单段续传，实际块请求数=${chunkRequests.get()}", chunkRequests.get() >= 5)
-            assertArrayEquals(payload, target.readBytes())
-            for (i in 0 until 4) {
-                assertFalse("完成后应清理分片 .part.$i", File(tempFolder.root, "parallel.apk.part.$i").exists())
-            }
         } finally {
             server.close()
         }

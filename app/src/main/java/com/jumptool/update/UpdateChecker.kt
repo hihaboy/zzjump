@@ -10,14 +10,16 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONObject
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -28,9 +30,9 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
-import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
@@ -52,7 +54,8 @@ sealed class UpdateCheckResult {
 }
 
 /**
- * 在线更新检查与 APK 下载安装器（对接 GitHub Releases，进程内流式下载 + Range 断点续传，复用应用自身 VPN/网络通道）
+ * 在线更新检查与 APK 下载安装器（OkHttp 4 TLS 1.3 + HTTP/2 单流直连 + Range 断流续传，
+ * 直接落盘至内部 UFS 缓存 cacheDir/updates 避开 Android FUSE 慢写，并通过 GitHub 官方 SHA-256 整包校验）
  */
 object UpdateChecker {
     private const val TAG = "UpdateChecker"
@@ -61,11 +64,7 @@ object UpdateChecker {
     private const val MAX_API_RESPONSE_BYTES = 512 * 1024
     private const val MAX_DOWNLOAD_ATTEMPTS = 5
     private const val MAX_REDIRECTS = 6
-    private const val CONNECT_TIMEOUT_MS = 15_000
-    private const val READ_TIMEOUT_MS = 30_000
     private const val PROGRESS_EMIT_INTERVAL_MS = 150L
-    private const val PARALLEL_CHUNKS = 4
-    private const val MIN_PARALLEL_BYTES = 2L * 1024L * 1024L
     private const val READ_BUFFER_BYTES = 128 * 1024
     private const val WRITE_BUFFER_BYTES = 256 * 1024
 
@@ -75,6 +74,18 @@ object UpdateChecker {
         "release-assets.githubusercontent.com",
         "github-releases.githubusercontent.com",
     )
+
+    // 共享 OkHttp 4 实例：复用连接池与 TLS 1.3 会话，手动逐跳重定向以严格校验域名白名单
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
 
     /**
      * 仅放行 HTTPS 且命中 GitHub Releases 官方域名的链接，防止开放重定向或恶意 Scheme 跳转
@@ -145,7 +156,7 @@ object UpdateChecker {
 
     internal fun computeSha256Hex(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
-        val buffer = ByteArray(32 * 1024)
+        val buffer = ByteArray(READ_BUFFER_BYTES)
         FileInputStream(file).use { input ->
             while (true) {
                 val read = input.read(buffer)
@@ -187,77 +198,77 @@ object UpdateChecker {
     }
 
     suspend fun checkLatestRelease(currentVersion: String): UpdateCheckResult = withContext(Dispatchers.IO) {
-        var conn: HttpURLConnection? = null
         try {
-            conn = (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 10_000
-                readTimeout = 10_000
-                setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", "zzjump-android/$currentVersion")
-            }
-            val code = conn.responseCode
-            if (code == 404) {
-                return@withContext UpdateCheckResult.UpToDate
-            }
-            if (code == 403) {
-                return@withContext UpdateCheckResult.Error("HTTP 403 (rate limited)")
-            }
-            if (code !in 200..299) {
-                return@withContext UpdateCheckResult.Error("HTTP $code")
-            }
+            val request = Request.Builder()
+                .url(LATEST_RELEASE_API)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "zzjump-android/$currentVersion")
+                .build()
 
-            val body = readLimitedUtf8(conn.inputStream, MAX_API_RESPONSE_BYTES)
-            val json = JSONObject(body)
-            val tagName = json.optString("tag_name", "").trim()
-            if (tagName.isEmpty() || !isNewerVersion(tagName, currentVersion)) {
-                return@withContext UpdateCheckResult.UpToDate
-            }
+            httpClient.newCall(request).execute().use { response ->
+                val code = response.code
+                if (code == 404) {
+                    return@withContext UpdateCheckResult.UpToDate
+                }
+                if (code == 403) {
+                    return@withContext UpdateCheckResult.Error("HTTP 403 (rate limited)")
+                }
+                if (code !in 200..299) {
+                    return@withContext UpdateCheckResult.Error("HTTP $code")
+                }
 
-            val rawReleaseUrl = json.optString("html_url", RELEASES_PAGE_URL).trim()
-            val releaseUrl = if (isTrustedUrl(rawReleaseUrl)) rawReleaseUrl else RELEASES_PAGE_URL
-            val notes = json.optString("body", "").trim()
-            val assets = json.optJSONArray("assets")
-            var apkUrl: String? = null
-            var apkName = "zzjump-${tagName}.apk"
-            var apkSize = 0L
-            var apkSha256: String? = null
-            if (assets != null) {
-                for (i in 0 until assets.length()) {
-                    val asset = assets.optJSONObject(i) ?: continue
-                    val name = asset.optString("name", "")
-                    if (name.endsWith(".apk", ignoreCase = true)) {
-                        val candidateUrl = asset.optString("browser_download_url", "").trim()
-                        if (isTrustedUrl(candidateUrl)) {
-                            apkUrl = candidateUrl
-                            apkName = asset.optString("label", "").ifBlank { name }
-                            apkSize = asset.optLong("size", 0L)
-                            apkSha256 = parseSha256Digest(asset.optString("digest", ""))
-                            break
+                val stream = response.body?.byteStream()
+                    ?: return@withContext UpdateCheckResult.Error("Empty response")
+                val body = readLimitedUtf8(stream, MAX_API_RESPONSE_BYTES)
+                val json = JSONObject(body)
+                val tagName = json.optString("tag_name", "").trim()
+                if (tagName.isEmpty() || !isNewerVersion(tagName, currentVersion)) {
+                    return@withContext UpdateCheckResult.UpToDate
+                }
+
+                val rawReleaseUrl = json.optString("html_url", RELEASES_PAGE_URL).trim()
+                val releaseUrl = if (isTrustedUrl(rawReleaseUrl)) rawReleaseUrl else RELEASES_PAGE_URL
+                val notes = json.optString("body", "").trim()
+                val assets = json.optJSONArray("assets")
+                var apkUrl: String? = null
+                var apkName = "zzjump-${tagName}.apk"
+                var apkSize = 0L
+                var apkSha256: String? = null
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val asset = assets.optJSONObject(i) ?: continue
+                        val name = asset.optString("name", "")
+                        if (name.endsWith(".apk", ignoreCase = true)) {
+                            val candidateUrl = asset.optString("browser_download_url", "").trim()
+                            if (isTrustedUrl(candidateUrl)) {
+                                apkUrl = candidateUrl
+                                apkName = asset.optString("label", "").ifBlank { name }
+                                apkSize = asset.optLong("size", 0L)
+                                apkSha256 = parseSha256Digest(asset.optString("digest", ""))
+                                break
+                            }
                         }
                     }
                 }
-            }
 
-            UpdateCheckResult.Available(
-                ReleaseUpdate(
-                    tagName = tagName,
-                    versionName = tagName.removePrefix("v").removePrefix("V"),
-                    notes = notes,
-                    releaseUrl = releaseUrl,
-                    apkUrl = apkUrl,
-                    apkName = apkName,
-                    apkSizeBytes = apkSize,
-                    apkSha256 = apkSha256,
-                ),
-            )
+                UpdateCheckResult.Available(
+                    ReleaseUpdate(
+                        tagName = tagName,
+                        versionName = tagName.removePrefix("v").removePrefix("V"),
+                        notes = notes,
+                        releaseUrl = releaseUrl,
+                        apkUrl = apkUrl,
+                        apkName = apkName,
+                        apkSizeBytes = apkSize,
+                        apkSha256 = apkSha256,
+                    ),
+                )
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "checkLatestRelease failed", e)
-            UpdateCheckResult.Error(e.message ?: "network error")
-        } finally {
-            conn?.disconnect()
+            UpdateCheckResult.Error(e.message ?: e::class.java.simpleName)
         }
     }
 
@@ -280,9 +291,8 @@ object UpdateChecker {
     }
 
     /**
-     * 在应用进程内下载 APK 到应用专属外部下载目录（零存储权限，复用应用自身 VPN/代理通道）：
-     * - 探测支持 Range 且文件 >= 2 MB 时自动启用 4 路并发分片下载，大幅提升跨境高延迟网络吞吐；
-     * - 每片独立断点续传、256 KB 缓冲写盘、非阻塞实时进度与网速上报，最终做 SHA-256 整包校验。
+     * 使用 OkHttp 4（TLS 1.3 + HTTP/2）单流直连下载 APK 至应用内部高速缓存目录（cacheDir/updates），
+     * 零存储权限、零 Android FUSE 损耗、零二次拷贝合并，支持断流 Range 自动续传与 SHA-256 整包校验。
      */
     suspend fun downloadApk(
         context: Context,
@@ -296,24 +306,31 @@ object UpdateChecker {
             return@withContext Result.failure(IllegalArgumentException("Untrusted download URL"))
         }
 
-        val downloadDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            ?: return@withContext Result.failure(IllegalStateException("Storage unavailable"))
-        downloadDir.mkdirs()
-
+        val updateDir = File(context.cacheDir, "updates").apply { mkdirs() }
         val safeName = sanitizeApkFileName(fileName)
-        val partPrefix = "$safeName.part"
-        // 清理其他版本的残留安装包与分片，保留当前版本分片以便手动重试时断点续传
-        downloadDir.listFiles()?.forEach { old ->
+        val partName = "$safeName.part"
+
+        // 清理 cacheDir/updates 下其他版本的旧包，保留当前版本 .part 便于断点续传
+        updateDir.listFiles()?.forEach { old ->
             val name = old.name
-            val isCurrent = name == safeName || name == partPrefix || name.startsWith("$partPrefix.")
+            val isCurrent = name == safeName || name == partName
             val isUpdateArtifact = name.endsWith(".apk", ignoreCase = true) ||
                 name.contains(".apk.part", ignoreCase = true)
             if (isUpdateArtifact && !isCurrent) {
                 runCatching { old.delete() }
             }
         }
+        // 顺手清理早期版本残留在外部 Download 目录的旧包，释放用户存储空间
+        runCatching {
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.listFiles()?.forEach { old ->
+                val name = old.name
+                if (name.endsWith(".apk", ignoreCase = true) || name.contains(".apk.part", ignoreCase = true)) {
+                    runCatching { old.delete() }
+                }
+            }
+        }
 
-        val targetFile = File(downloadDir, safeName)
+        val targetFile = File(updateDir, safeName)
         downloadFileWithResume(
             url = url,
             targetFile = targetFile,
@@ -329,25 +346,17 @@ object UpdateChecker {
         }
     }
 
-    private data class ProbeResult(
-        val resolvedUrl: String,
-        val supportsRange: Boolean,
-        val totalBytes: Long,
-    )
-
     internal suspend fun downloadFileWithResume(
         url: String,
         targetFile: File,
         expectedSizeBytes: Long = 0L,
         expectedSha256: String? = null,
         maxAttempts: Int = MAX_DOWNLOAD_ATTEMPTS,
-        parallelChunks: Int = PARALLEL_CHUNKS,
-        minParallelBytes: Long = MIN_PARALLEL_BYTES,
         urlValidator: (String) -> Boolean = ::isTrustedUrl,
         onProgress: suspend (downloadedBytes: Long, totalBytes: Long, speedBytesPerSec: Long) -> Unit,
-    ): Result<File> {
+    ): Result<File> = coroutineScope {
         if (!urlValidator(url)) {
-            return Result.failure(IllegalArgumentException("Untrusted download URL"))
+            return@coroutineScope Result.failure(IllegalArgumentException("Untrusted download URL"))
         }
         targetFile.parentFile?.mkdirs()
 
@@ -357,286 +366,11 @@ object UpdateChecker {
                 verifySha256(targetFile, expectedSha256)
             ) {
                 onProgress(targetFile.length(), targetFile.length(), 0L)
-                return Result.success(targetFile)
+                return@coroutineScope Result.success(targetFile)
             }
             runCatching { targetFile.delete() }
         }
 
-        // 优先探测一次 302 直链与 Range 能力，满足条件走 4 路并发分片下载
-        if (parallelChunks > 1) {
-            val probe = try {
-                probeDownloadSource(url, expectedSizeBytes, urlValidator)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: SecurityException) {
-                return Result.failure(e)
-            } catch (_: Exception) {
-                null
-            }
-            if (probe != null && probe.supportsRange && probe.totalBytes >= minParallelBytes) {
-                val parallelResult = downloadParallelChunks(
-                    initialUrl = url,
-                    resolvedUrl = probe.resolvedUrl,
-                    targetFile = targetFile,
-                    totalBytes = probe.totalBytes,
-                    expectedSizeBytes = expectedSizeBytes,
-                    expectedSha256 = expectedSha256,
-                    chunkCount = parallelChunks,
-                    maxAttempts = maxAttempts,
-                    urlValidator = urlValidator,
-                    onProgress = onProgress,
-                )
-                if (parallelResult.isSuccess || parallelResult.exceptionOrNull() is SecurityException) {
-                    return parallelResult
-                }
-                // 并发阶段若因极端服务端限制失败，清理分片并回退单流重试一次
-                cleanupChunkFiles(targetFile, parallelChunks)
-            }
-        }
-
-        return downloadSingleStream(
-            url = url,
-            targetFile = targetFile,
-            expectedSizeBytes = expectedSizeBytes,
-            expectedSha256 = expectedSha256,
-            maxAttempts = maxAttempts,
-            urlValidator = urlValidator,
-            onProgress = onProgress,
-        )
-    }
-
-    private fun probeDownloadSource(
-        initialUrl: String,
-        expectedSizeBytes: Long,
-        urlValidator: (String) -> Boolean,
-    ): ProbeResult? {
-        val (resolvedUrl, conn) = openFollowingTrustedRedirects(
-            initialUrl = initialUrl,
-            rangeHeader = "bytes=0-0",
-            urlValidator = urlValidator,
-        )
-        return try {
-            val code = conn.responseCode
-            when (code) {
-                HttpURLConnection.HTTP_PARTIAL -> {
-                    val rangeTotal = parseContentRangeTotal(conn.getHeaderField("Content-Range"))
-                    val total = if (rangeTotal > 0L) rangeTotal else expectedSizeBytes
-                    ProbeResult(resolvedUrl = resolvedUrl, supportsRange = total > 0L, totalBytes = total)
-                }
-                HttpURLConnection.HTTP_OK -> {
-                    val total = conn.contentLengthLong.takeIf { it > 0L } ?: expectedSizeBytes
-                    ProbeResult(resolvedUrl = resolvedUrl, supportsRange = false, totalBytes = total)
-                }
-                else -> null
-            }
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private suspend fun downloadParallelChunks(
-        initialUrl: String,
-        resolvedUrl: String,
-        targetFile: File,
-        totalBytes: Long,
-        expectedSizeBytes: Long,
-        expectedSha256: String?,
-        chunkCount: Int,
-        maxAttempts: Int,
-        urlValidator: (String) -> Boolean,
-        onProgress: suspend (downloadedBytes: Long, totalBytes: Long, speedBytesPerSec: Long) -> Unit,
-    ): Result<File> = coroutineScope {
-        val chunkSize = (totalBytes + chunkCount - 1L) / chunkCount
-        val ranges = (0 until chunkCount).mapNotNull { idx ->
-            val start = idx * chunkSize
-            if (start >= totalBytes) {
-                null
-            } else {
-                val end = minOf(totalBytes - 1L, start + chunkSize - 1L)
-                Triple(idx, start, end)
-            }
-        }
-        val chunkFiles = ranges.map { (idx, start, end) ->
-            val file = File(targetFile.parentFile, "${targetFile.name}.part.$idx")
-            val expectedLen = end - start + 1L
-            if (file.exists() && file.length() > expectedLen) {
-                runCatching { file.delete() }
-            }
-            file
-        }
-
-        val initialDone = chunkFiles.sumOf { if (it.exists()) it.length() else 0L }
-        val downloadedCounter = AtomicLong(initialDone)
-
-        val reporter = launch {
-            var prevBytes = initialDone
-            var prevTimeMs = System.currentTimeMillis()
-            var emaSpeed = 0.0
-            onProgress(initialDone, totalBytes, 0L)
-            while (isActive) {
-                delay(PROGRESS_EMIT_INTERVAL_MS)
-                val nowMs = System.currentTimeMillis()
-                val curBytes = downloadedCounter.get()
-                val dtMs = (nowMs - prevTimeMs).coerceAtLeast(1L)
-                val delta = (curBytes - prevBytes).coerceAtLeast(0L)
-                val instSpeed = delta * 1000.0 / dtMs
-                emaSpeed = if (emaSpeed <= 0.0) instSpeed else emaSpeed * 0.65 + instSpeed * 0.35
-                prevBytes = curBytes
-                prevTimeMs = nowMs
-                onProgress(curBytes, totalBytes, emaSpeed.toLong())
-            }
-        }
-
-        try {
-            val jobs = ranges.mapIndexed { listIdx, (_, start, end) ->
-                val chunkFile = chunkFiles[listIdx]
-                async(Dispatchers.IO) {
-                    downloadChunkWithRetry(
-                        initialUrl = initialUrl,
-                        resolvedUrl = resolvedUrl,
-                        chunkFile = chunkFile,
-                        rangeStart = start,
-                        rangeEnd = end,
-                        maxAttempts = maxAttempts,
-                        urlValidator = urlValidator,
-                        downloadedCounter = downloadedCounter,
-                    )
-                }
-            }
-            jobs.awaitAll()
-            reporter.cancel()
-            onProgress(totalBytes, totalBytes, 0L)
-
-            // 流式拼接分片并同步计算 SHA-256，校验通过后再原子落盘
-            val mergedPart = File(targetFile.parentFile, "${targetFile.name}.part")
-            val digest = if (!expectedSha256.isNullOrBlank()) MessageDigest.getInstance("SHA-256") else null
-            val copyBuf = ByteArray(READ_BUFFER_BYTES)
-            BufferedOutputStream(FileOutputStream(mergedPart, false), WRITE_BUFFER_BYTES).use { out ->
-                for (chunkFile in chunkFiles) {
-                    FileInputStream(chunkFile).use { input ->
-                        while (true) {
-                            coroutineContext.ensureActive()
-                            val read = input.read(copyBuf)
-                            if (read == -1) break
-                            out.write(copyBuf, 0, read)
-                            digest?.update(copyBuf, 0, read)
-                        }
-                    }
-                }
-                out.flush()
-            }
-
-            val sizeOk = isDownloadedFileValid(mergedPart.length(), expectedSizeBytes) &&
-                mergedPart.length() == totalBytes
-            val shaOk = if (digest != null && !expectedSha256.isNullOrBlank()) {
-                val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
-                actualHex.equals(expectedSha256, ignoreCase = true)
-            } else {
-                true
-            }
-            if (!sizeOk || !shaOk) {
-                runCatching { mergedPart.delete() }
-                cleanupChunkFiles(targetFile, chunkCount)
-                val msg = if (!shaOk) "APK SHA-256 mismatch" else "APK integrity check failed"
-                return@coroutineScope Result.failure(IOException(msg))
-            }
-
-            movePartToTarget(mergedPart, targetFile)
-            cleanupChunkFiles(targetFile, chunkCount)
-            Result.success(targetFile)
-        } catch (e: CancellationException) {
-            reporter.cancel()
-            throw e
-        } catch (e: Exception) {
-            reporter.cancel()
-            Result.failure(e)
-        }
-    }
-
-    private suspend fun downloadChunkWithRetry(
-        initialUrl: String,
-        resolvedUrl: String,
-        chunkFile: File,
-        rangeStart: Long,
-        rangeEnd: Long,
-        maxAttempts: Int,
-        urlValidator: (String) -> Boolean,
-        downloadedCounter: AtomicLong,
-    ) {
-        val expectedLen = rangeEnd - rangeStart + 1L
-        var lastError: Throwable = IOException("Chunk download failed")
-        for (attempt in 1..maxAttempts.coerceAtLeast(1)) {
-            coroutineContext.ensureActive()
-            var conn: HttpURLConnection? = null
-            try {
-                val existing = if (chunkFile.exists()) chunkFile.length() else 0L
-                if (existing == expectedLen) return
-                val curStart = rangeStart + existing
-                // 首次优先直连已解析的 CDN 地址省去重复 302；重试时回到原始 URL 获取新鲜签名链接
-                val targetUrl = if (attempt == 1) resolvedUrl else initialUrl
-                val (_, opened) = openFollowingTrustedRedirects(
-                    initialUrl = targetUrl,
-                    rangeHeader = "bytes=$curStart-$rangeEnd",
-                    urlValidator = urlValidator,
-                )
-                conn = opened
-                val code = conn.responseCode
-                if (code != HttpURLConnection.HTTP_PARTIAL) {
-                    throw IOException("Chunk expected HTTP 206, got $code")
-                }
-
-                var chunkWritten = existing
-                conn.inputStream.use { input ->
-                    BufferedOutputStream(FileOutputStream(chunkFile, existing > 0L), WRITE_BUFFER_BYTES).use { out ->
-                        val buffer = ByteArray(READ_BUFFER_BYTES)
-                        while (chunkWritten < expectedLen) {
-                            coroutineContext.ensureActive()
-                            val toRead = minOf(buffer.size.toLong(), expectedLen - chunkWritten).toInt()
-                            val read = input.read(buffer, 0, toRead)
-                            if (read == -1) break
-                            out.write(buffer, 0, read)
-                            chunkWritten += read
-                            downloadedCounter.addAndGet(read.toLong())
-                        }
-                        out.flush()
-                    }
-                }
-                if (chunkWritten < expectedLen) {
-                    throw EOFException("Incomplete chunk ($chunkWritten/$expectedLen)")
-                }
-                return
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: SecurityException) {
-                throw e
-            } catch (e: IOException) {
-                lastError = e
-                if (attempt < maxAttempts) {
-                    delay(attempt * 1000L)
-                }
-            } finally {
-                conn?.disconnect()
-            }
-        }
-        throw lastError
-    }
-
-    private fun cleanupChunkFiles(targetFile: File, chunkCount: Int) {
-        for (idx in 0 until chunkCount) {
-            val f = File(targetFile.parentFile, "${targetFile.name}.part.$idx")
-            if (f.exists()) runCatching { f.delete() }
-        }
-    }
-
-    private suspend fun downloadSingleStream(
-        url: String,
-        targetFile: File,
-        expectedSizeBytes: Long,
-        expectedSha256: String?,
-        maxAttempts: Int,
-        urlValidator: (String) -> Boolean,
-        onProgress: suspend (downloadedBytes: Long, totalBytes: Long, speedBytesPerSec: Long) -> Unit,
-    ): Result<File> = coroutineScope {
         val partFile = File(targetFile.parentFile, "${targetFile.name}.part")
         if (partFile.exists() && expectedSizeBytes > 0L && partFile.length() > expectedSizeBytes) {
             runCatching { partFile.delete() }
@@ -645,7 +379,8 @@ object UpdateChecker {
         var lastError: Throwable = IllegalStateException("Download failed")
         for (attempt in 1..maxAttempts.coerceAtLeast(1)) {
             coroutineContext.ensureActive()
-            var conn: HttpURLConnection? = null
+            var activeCall: Call? = null
+            var response: Response? = null
             try {
                 var resumeOffset = if (partFile.exists()) partFile.length() else 0L
                 if (expectedSizeBytes > 0L && resumeOffset == expectedSizeBytes) {
@@ -658,13 +393,14 @@ object UpdateChecker {
                     resumeOffset = 0L
                 }
 
-                val (_, opened) = openFollowingTrustedRedirects(
+                val opened = executeFollowingTrustedRedirects(
                     initialUrl = url,
                     rangeHeader = if (resumeOffset > 0L) "bytes=$resumeOffset-" else null,
                     urlValidator = urlValidator,
+                    onCallCreated = { activeCall = it },
                 )
-                conn = opened
-                val code = conn.responseCode
+                response = opened
+                val code = opened.code
 
                 if (code == 416) {
                     runCatching { partFile.delete() }
@@ -687,16 +423,24 @@ object UpdateChecker {
                 if (!isPartial) {
                     resumeOffset = 0L
                 }
-                val contentLength = conn.contentLengthLong
+                val body = opened.body ?: throw IOException("Empty response body")
+                val contentLength = body.contentLength()
                 val totalBytes = resolveTotalBytes(
                     isPartial = isPartial,
                     resumeOffset = resumeOffset,
                     contentLength = contentLength,
-                    contentRangeHeader = conn.getHeaderField("Content-Range"),
+                    contentRangeHeader = opened.header("Content-Range"),
                     expectedSizeBytes = expectedSizeBytes,
                 )
 
                 val downloadedCounter = AtomicLong(resumeOffset)
+                // 从 0 字节开始下载时边下边算 SHA-256，完成后零额外读盘校验
+                val inlineDigest = if (!isPartial && !expectedSha256.isNullOrBlank()) {
+                    MessageDigest.getInstance("SHA-256")
+                } else {
+                    null
+                }
+
                 val reporter = launch {
                     var prevBytes = resumeOffset
                     var prevTimeMs = System.currentTimeMillis()
@@ -717,7 +461,7 @@ object UpdateChecker {
                 }
 
                 try {
-                    conn.inputStream.use { input ->
+                    body.byteStream().use { input ->
                         BufferedOutputStream(FileOutputStream(partFile, isPartial), WRITE_BUFFER_BYTES).use { output ->
                             val buffer = ByteArray(READ_BUFFER_BYTES)
                             while (true) {
@@ -725,6 +469,7 @@ object UpdateChecker {
                                 val read = input.read(buffer)
                                 if (read == -1) break
                                 output.write(buffer, 0, read)
+                                inlineDigest?.update(buffer, 0, read)
                                 downloadedCounter.addAndGet(read.toLong())
                             }
                             output.flush()
@@ -733,6 +478,7 @@ object UpdateChecker {
                 } finally {
                     reporter.cancel()
                 }
+
                 val downloaded = downloadedCounter.get()
                 onProgress(downloaded, totalBytes, 0L)
 
@@ -744,7 +490,14 @@ object UpdateChecker {
                     runCatching { partFile.delete() }
                     return@coroutineScope Result.failure(IllegalStateException("APK integrity check failed"))
                 }
-                if (!verifySha256(partFile, expectedSha256)) {
+
+                val shaOk = if (inlineDigest != null && !expectedSha256.isNullOrBlank()) {
+                    val actualHex = inlineDigest.digest().joinToString("") { "%02x".format(it) }
+                    actualHex.equals(expectedSha256, ignoreCase = true)
+                } else {
+                    verifySha256(partFile, expectedSha256)
+                }
+                if (!shaOk) {
                     runCatching { partFile.delete() }
                     throw IOException("APK SHA-256 mismatch")
                 }
@@ -752,6 +505,7 @@ object UpdateChecker {
                 movePartToTarget(partFile, targetFile)
                 return@coroutineScope Result.success(targetFile)
             } catch (e: CancellationException) {
+                activeCall?.cancel()
                 throw e
             } catch (e: SecurityException) {
                 return@coroutineScope Result.failure(e)
@@ -763,46 +517,51 @@ object UpdateChecker {
             } catch (e: Exception) {
                 return@coroutineScope Result.failure(e)
             } finally {
-                conn?.disconnect()
+                runCatching { response?.close() }
             }
         }
         Result.failure(lastError)
     }
 
-    private fun openFollowingTrustedRedirects(
+    private fun executeFollowingTrustedRedirects(
         initialUrl: String,
         rangeHeader: String?,
         urlValidator: (String) -> Boolean,
-    ): Pair<String, HttpURLConnection> {
+        onCallCreated: (Call) -> Unit,
+    ): Response {
         var currentUrl = initialUrl
         for (hop in 0..MAX_REDIRECTS) {
             if (!urlValidator(currentUrl)) {
                 throw SecurityException("Untrusted redirect URL")
             }
-            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                setRequestProperty("User-Agent", "zzjump-android")
-                setRequestProperty("Accept", "application/octet-stream, */*")
+            val reqBuilder = Request.Builder()
+                .url(currentUrl)
+                .header("User-Agent", "zzjump-android")
+                .header("Accept", "application/octet-stream, */*")
                 // 禁用透明 gzip，确保 Content-Length 与字节续传偏移一致
-                setRequestProperty("Accept-Encoding", "identity")
-                if (!rangeHeader.isNullOrBlank()) {
-                    setRequestProperty("Range", rangeHeader)
-                }
+                .header("Accept-Encoding", "identity")
+            if (!rangeHeader.isNullOrBlank()) {
+                reqBuilder.header("Range", rangeHeader)
             }
-            val code = conn.responseCode
+            val call = httpClient.newCall(reqBuilder.build())
+            onCallCreated(call)
+            val response = call.execute()
+            val code = response.code
             if (code in setOf(301, 302, 303, 307, 308)) {
-                val location = conn.getHeaderField("Location")
-                conn.disconnect()
-                if (location.isNullOrBlank()) {
+                val location = response.header("Location")
+                val resolved = if (!location.isNullOrBlank()) {
+                    response.request.url.resolve(location)?.toString()
+                } else {
+                    null
+                }
+                response.close()
+                if (resolved.isNullOrBlank()) {
                     throw IOException("Redirect missing Location")
                 }
-                currentUrl = URL(URL(currentUrl), location).toString()
+                currentUrl = resolved
                 continue
             }
-            return currentUrl to conn
+            return response
         }
         throw IOException("Too many redirects")
     }

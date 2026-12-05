@@ -16,6 +16,8 @@ room = "2.6.1"
 # 注解与测试
 annotation = "1.8.2"
 junit = "4.13.2"
+# 现代 HTTP 客户端（TLS 1.3 + HTTP/2）
+okhttp = "4.12.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -47,6 +49,7 @@ androidx-room-compiler = { group = "androidx.room", name = "room-compiler", vers
 # 注解与单元测试
 androidx-annotation = { group = "androidx.annotation", name = "annotation", version.ref = "annotation" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
+okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
