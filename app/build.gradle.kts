@@ -13,9 +13,13 @@ android {
         applicationId = "com.jumptool.flowstate"
         minSdk = 24
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.0.8"
+        versionCode = 10
+        versionName = "1.0.9"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk {
+            // 仅打包现代 64 位安卓手机架构，去掉 53 MB 模拟器/32位原生库，APK 由 96.5 MB 降至 ~43 MB
+            abiFilters += listOf("arm64-v8a")
+        }
         vectorDrawables {
             useSupportLibrary = true
         }

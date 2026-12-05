@@ -781,11 +781,11 @@ private fun FlowStateRoot(
                                         fileName = update.apkName,
                                         expectedSizeBytes = update.apkSizeBytes,
                                         expectedSha256 = update.apkSha256,
-                                    ) { done, total ->
+                                    ) { done, total, speed ->
                                         if (total > 0L) {
                                             downloadProgress = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
                                         }
-                                        downloadDetail = UpdateChecker.formatDownloadProgress(done, total)
+                                        downloadDetail = UpdateChecker.formatDownloadProgress(done, total, speed)
                                     }
                                     res.onSuccess { file ->
                                         pendingInstallFile = file
