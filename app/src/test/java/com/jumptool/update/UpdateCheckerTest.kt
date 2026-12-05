@@ -14,6 +14,7 @@ import java.io.InputStreamReader
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -77,6 +78,18 @@ class UpdateCheckerTest {
         assertEquals(-1L, UpdateChecker.parseContentRangeTotal("bytes 0-10/*"))
         assertEquals(-1L, UpdateChecker.parseContentRangeTotal(null))
         assertEquals(-1L, UpdateChecker.parseContentRangeTotal("invalid"))
+    }
+
+    @Test
+    fun parseSha256Digest_validatesHexAndPrefix() {
+        val validHex = "a05ebd1bfae27cf3cf1d42f94385c7fb045ecc50085503d7c2b942895216b1c1"
+        assertEquals(validHex, UpdateChecker.parseSha256Digest("sha256:$validHex"))
+        assertEquals(validHex, UpdateChecker.parseSha256Digest("SHA256:${validHex.uppercase()}"))
+        assertEquals(validHex, UpdateChecker.parseSha256Digest(validHex))
+        assertEquals(null, UpdateChecker.parseSha256Digest("sha256:short"))
+        assertEquals(null, UpdateChecker.parseSha256Digest("sha256:${"z".repeat(64)}"))
+        assertEquals(null, UpdateChecker.parseSha256Digest(""))
+        assertEquals(null, UpdateChecker.parseSha256Digest(null))
     }
 
     private fun startMiniHttpServer(
@@ -199,6 +212,50 @@ class UpdateCheckerTest {
             assertTrue("跳转到非白名单域名必须失败", result.isFailure)
             assertTrue(result.exceptionOrNull() is SecurityException)
             assertFalse(target.exists())
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun downloadFileWithResume_verifiesSha256AndRejectsCorruptedPayload() = runBlocking {
+        val payload = ByteArray(16 * 1024) { i -> (i * 17 + 3).toByte() }
+        val expectedSha = MessageDigest.getInstance("SHA-256").digest(payload)
+            .joinToString("") { "%02x".format(it) }
+
+        val (server, _) = startMiniHttpServer { _, _, out ->
+            val resp = "HTTP/1.1 200 OK\r\n" +
+                "Content-Length: ${payload.size}\r\n" +
+                "Connection: close\r\n\r\n"
+            out.write(resp.toByteArray(Charsets.ISO_8859_1))
+            out.write(payload)
+        }
+        val port = server.localPort
+        try {
+            val okTarget = File(tempFolder.root, "ok.apk")
+            val okRes = UpdateChecker.downloadFileWithResume(
+                url = "http://127.0.0.1:$port/ok.apk",
+                targetFile = okTarget,
+                expectedSizeBytes = payload.size.toLong(),
+                expectedSha256 = expectedSha,
+                maxAttempts = 1,
+                urlValidator = { it.startsWith("http://127.0.0.1:$port/") },
+            ) { _, _ -> }
+            assertTrue(okRes.isSuccess)
+            assertArrayEquals(payload, okTarget.readBytes())
+
+            val badTarget = File(tempFolder.root, "bad.apk")
+            val badRes = UpdateChecker.downloadFileWithResume(
+                url = "http://127.0.0.1:$port/bad.apk",
+                targetFile = badTarget,
+                expectedSizeBytes = payload.size.toLong(),
+                expectedSha256 = "0".repeat(64),
+                maxAttempts = 1,
+                urlValidator = { it.startsWith("http://127.0.0.1:$port/") },
+            ) { _, _ -> }
+            assertTrue("SHA-256 不匹配必须失败", badRes.isFailure)
+            assertFalse(badTarget.exists())
+            assertFalse(File(tempFolder.root, "bad.apk.part").exists())
         } finally {
             server.close()
         }

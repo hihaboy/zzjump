@@ -1,11 +1,13 @@
 package com.jumptool
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -232,6 +234,19 @@ private fun FlowStateRoot(
     var downloadJob by remember { mutableStateOf<Job?>(null) }
     var pendingInstallFile by remember { mutableStateOf<File?>(null) }
     var needInstallPermissionHint by remember { mutableStateOf(false) }
+
+    // 下载安装包期间保持屏幕常亮，避免在设置页息屏后被系统冻结后台网络
+    DisposableEffect(isDownloadingUpdate) {
+        val window = (context as? Activity)?.window
+        if (isDownloadingUpdate) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            if (isDownloadingUpdate) {
+                window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
 
     fun triggerUpdateCheck(manual: Boolean) {
         if (isCheckingUpdate) return
@@ -765,6 +780,7 @@ private fun FlowStateRoot(
                                         url = apkUrl,
                                         fileName = update.apkName,
                                         expectedSizeBytes = update.apkSizeBytes,
+                                        expectedSha256 = update.apkSha256,
                                     ) { done, total ->
                                         val mbDone = done / (1024f * 1024f)
                                         if (total > 0L) {
@@ -788,7 +804,8 @@ private fun FlowStateRoot(
                                             }
                                         }
                                     }.onFailure { err ->
-                                        downloadErrorMsg = err.message ?: "unknown"
+                                        downloadErrorMsg = err.message?.takeIf { it.isNotBlank() }
+                                            ?: err::class.java.simpleName
                                     }
                                 } catch (_: CancellationException) {
                                     downloadDetail = ""

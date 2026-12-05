@@ -17,11 +17,13 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.security.MessageDigest
 import kotlin.coroutines.coroutineContext
 
 data class ReleaseUpdate(
@@ -32,6 +34,7 @@ data class ReleaseUpdate(
     val apkUrl: String?,
     val apkName: String,
     val apkSizeBytes: Long,
+    val apkSha256: String? = null,
 )
 
 sealed class UpdateCheckResult {
@@ -88,6 +91,31 @@ object UpdateChecker {
     internal fun isDownloadedFileValid(actualBytes: Long, expectedBytes: Long): Boolean {
         if (actualBytes <= 0L) return false
         return expectedBytes <= 0L || actualBytes == expectedBytes
+    }
+
+    /** 解析 GitHub Release asset.digest（格式如 "sha256:xxxx..."）为 64 位小写十六进制 */
+    internal fun parseSha256Digest(rawDigest: String?): String? {
+        if (rawDigest.isNullOrBlank()) return null
+        val hex = rawDigest.trim().removePrefix("sha256:").removePrefix("SHA256:").lowercase()
+        return if (hex.length == 64 && hex.all { it in '0'..'9' || it in 'a'..'f' }) hex else null
+    }
+
+    internal fun computeSha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(32 * 1024)
+        FileInputStream(file).use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read == -1) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun verifySha256(file: File, expectedSha256: String?): Boolean {
+        if (expectedSha256.isNullOrBlank()) return true
+        return computeSha256Hex(file).equals(expectedSha256, ignoreCase = true)
     }
 
     /**
@@ -150,6 +178,7 @@ object UpdateChecker {
             var apkUrl: String? = null
             var apkName = "zzjump-${tagName}.apk"
             var apkSize = 0L
+            var apkSha256: String? = null
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val asset = assets.optJSONObject(i) ?: continue
@@ -160,6 +189,7 @@ object UpdateChecker {
                             apkUrl = candidateUrl
                             apkName = asset.optString("label", "").ifBlank { name }
                             apkSize = asset.optLong("size", 0L)
+                            apkSha256 = parseSha256Digest(asset.optString("digest", ""))
                             break
                         }
                     }
@@ -175,6 +205,7 @@ object UpdateChecker {
                     apkUrl = apkUrl,
                     apkName = apkName,
                     apkSizeBytes = apkSize,
+                    apkSha256 = apkSha256,
                 ),
             )
         } catch (e: CancellationException) {
@@ -214,6 +245,7 @@ object UpdateChecker {
         url: String,
         fileName: String,
         expectedSizeBytes: Long = 0L,
+        expectedSha256: String? = null,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         if (!isTrustedUrl(url)) {
@@ -240,6 +272,7 @@ object UpdateChecker {
             url = url,
             targetFile = targetFile,
             expectedSizeBytes = expectedSizeBytes,
+            expectedSha256 = expectedSha256,
             onProgress = { downloaded, total ->
                 withContext(Dispatchers.Main) {
                     onProgress(downloaded, total)
@@ -254,6 +287,7 @@ object UpdateChecker {
         url: String,
         targetFile: File,
         expectedSizeBytes: Long = 0L,
+        expectedSha256: String? = null,
         maxAttempts: Int = MAX_DOWNLOAD_ATTEMPTS,
         urlValidator: (String) -> Boolean = ::isTrustedUrl,
         onProgress: suspend (downloadedBytes: Long, totalBytes: Long) -> Unit,
@@ -263,9 +297,11 @@ object UpdateChecker {
         }
         targetFile.parentFile?.mkdirs()
 
-        // 若目标版本已完整下载，直接复用
+        // 若目标版本已完整下载且校验通过，直接复用
         if (targetFile.exists()) {
-            if (isDownloadedFileValid(targetFile.length(), expectedSizeBytes)) {
+            if (isDownloadedFileValid(targetFile.length(), expectedSizeBytes) &&
+                verifySha256(targetFile, expectedSha256)
+            ) {
                 onProgress(targetFile.length(), targetFile.length())
                 return Result.success(targetFile)
             }
@@ -284,9 +320,13 @@ object UpdateChecker {
             try {
                 var resumeOffset = if (partFile.exists()) partFile.length() else 0L
                 if (expectedSizeBytes > 0L && resumeOffset == expectedSizeBytes) {
-                    movePartToTarget(partFile, targetFile)
-                    onProgress(expectedSizeBytes, expectedSizeBytes)
-                    return Result.success(targetFile)
+                    if (verifySha256(partFile, expectedSha256)) {
+                        movePartToTarget(partFile, targetFile)
+                        onProgress(expectedSizeBytes, expectedSizeBytes)
+                        return Result.success(targetFile)
+                    }
+                    runCatching { partFile.delete() }
+                    resumeOffset = 0L
                 }
 
                 conn = openFollowingTrustedRedirects(
@@ -358,6 +398,10 @@ object UpdateChecker {
                 if (!isDownloadedFileValid(partFile.length(), expectedSizeBytes)) {
                     runCatching { partFile.delete() }
                     return Result.failure(IllegalStateException("APK integrity check failed"))
+                }
+                if (!verifySha256(partFile, expectedSha256)) {
+                    runCatching { partFile.delete() }
+                    throw IOException("APK SHA-256 mismatch")
                 }
 
                 movePartToTarget(partFile, targetFile)
