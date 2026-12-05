@@ -782,15 +782,10 @@ private fun FlowStateRoot(
                                         expectedSizeBytes = update.apkSizeBytes,
                                         expectedSha256 = update.apkSha256,
                                     ) { done, total ->
-                                        val mbDone = done / (1024f * 1024f)
                                         if (total > 0L) {
-                                            val pct = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                                            val mbTotal = total / (1024f * 1024f)
-                                            downloadProgress = pct
-                                            downloadDetail = "${(pct * 100).toInt()}% · %.1f / %.1f MB".format(mbDone, mbTotal)
-                                        } else {
-                                            downloadDetail = "%.1f MB".format(mbDone)
+                                            downloadProgress = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
                                         }
+                                        downloadDetail = UpdateChecker.formatDownloadProgress(done, total)
                                     }
                                     res.onSuccess { file ->
                                         pendingInstallFile = file

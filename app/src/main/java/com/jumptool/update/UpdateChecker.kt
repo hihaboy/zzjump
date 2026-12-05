@@ -24,6 +24,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.security.MessageDigest
+import java.util.Locale
 import kotlin.coroutines.coroutineContext
 
 data class ReleaseUpdate(
@@ -91,6 +92,19 @@ object UpdateChecker {
     internal fun isDownloadedFileValid(actualBytes: Long, expectedBytes: Long): Boolean {
         if (actualBytes <= 0L) return false
         return expectedBytes <= 0L || actualBytes == expectedBytes
+    }
+
+    /** 格式化下载进度文案（避免 String.format 解析未转义的 '%' 触发 UnknownFormatConversionException） */
+    fun formatDownloadProgress(downloadedBytes: Long, totalBytes: Long): String {
+        val safeDone = downloadedBytes.coerceAtLeast(0L)
+        val mbDone = safeDone / (1024f * 1024f)
+        return if (totalBytes > 0L) {
+            val pct = ((safeDone.toDouble() / totalBytes.toDouble()).coerceIn(0.0, 1.0) * 100).toInt()
+            val mbTotal = totalBytes / (1024f * 1024f)
+            "$pct% · " + String.format(Locale.US, "%.1f / %.1f MB", mbDone, mbTotal)
+        } else {
+            String.format(Locale.US, "%.1f MB", mbDone)
+        }
     }
 
     /** 解析 GitHub Release asset.digest（格式如 "sha256:xxxx..."）为 64 位小写十六进制 */

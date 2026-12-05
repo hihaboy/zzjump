@@ -92,6 +92,15 @@ class UpdateCheckerTest {
         assertEquals(null, UpdateChecker.parseSha256Digest(null))
     }
 
+    @Test
+    fun formatDownloadProgress_formatsPercentageAndSizesSafely() {
+        val total = 100L * 1024L * 1024L
+        assertEquals("0% · 0.0 / 100.0 MB", UpdateChecker.formatDownloadProgress(0L, total))
+        assertEquals("50% · 50.0 / 100.0 MB", UpdateChecker.formatDownloadProgress(total / 2, total))
+        assertEquals("100% · 100.0 / 100.0 MB", UpdateChecker.formatDownloadProgress(total, total))
+        assertEquals("12.5 MB", UpdateChecker.formatDownloadProgress((12.5 * 1024 * 1024).toLong(), -1L))
+    }
+
     private fun startMiniHttpServer(
         handler: (path: String, headers: Map<String, String>, out: OutputStream) -> Unit,
     ): Pair<ServerSocket, Thread> {
